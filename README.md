@@ -57,23 +57,6 @@ aircraft that is not in the table shows as "Unknown aircraft".
   MediaMTX), reachable from the controller and from the TAK clients.
 - DTED tiles for your area, if you want terrain-aware marker placement.
 
-## Download
-
-A signed APK is attached to each [GitHub release](../../releases). It is signed with the Sentinel6
-release key and carries SDK keys registered to this application id
-(`io.github.sentinel6systems.takpilot2.djiv5`), so it registers with the aircraft as it is.
-Check a download before you install it:
-
-```bash
-apksigner verify --print-certs TAKPilot2-DJIv5-v<version>.apk
-```
-
-The signer must be `CN=Sentinel6 Systems, O=Sentinel6 Systems`, certificate SHA-256
-`61:6F:E5:42:04:B5:A3:C1:A4:7D:C3:62:22:BF:06:09:66:74:08:A7:0F:C5:C2:97:EE:A8:8C:EE:71:7A:66:C0`.
-
-A build you make from this source is signed with your key, so it cannot install over the
-downloaded APK: uninstall that first, or give your build its own application id.
-
 ## Build
 
 Toolchain: JDK 17, Android Gradle Plugin 8.7.0, Kotlin 2.1.0, Gradle 8.12 (wrapper
