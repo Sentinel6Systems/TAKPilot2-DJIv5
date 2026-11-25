@@ -59,7 +59,7 @@
              account's so the pilot sees the whole scope of this aircraft in flight. WRITABLE,
              behind the same lock as the Standard rows — a tick is
              also the only possible "ignore incoming" control, because inbound CoT carries no
-             channel label. ⚠ The account is shared by the whole fleet, so a change here reaches
+             channel label. ⚠ Several controllers may share the account, so a change here reaches
              every controller. Both GONE until an Elevated enrollment exists. -->
         <TextView
             android:id="@+id/takChanElevatedLabel"

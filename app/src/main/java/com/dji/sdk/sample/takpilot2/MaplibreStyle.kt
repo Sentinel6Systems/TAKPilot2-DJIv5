@@ -58,14 +58,43 @@ object MaplibreStyle {
 }
 """
 
+    /**
+     * The tiles of the custom map that are saved on the controller. See [CustomMapTiles].
+     *
+     * @param template a `file://` address with {z}, {x} and {y}.
+     * @param maxZoom the highest zoom that was saved. Above it the map engine enlarges these
+     *   tiles, so a view with no network is soft and not empty.
+     * @param bounds west, south, east, north. The engine does not ask for a tile outside them,
+     *   so it does not look for files that are not there.
+     */
+    data class Local(val template: String, val maxZoom: Int, val bounds: List<Double>)
+
     /** Pilot-supplied custom raster XYZ tile source (Pre-Flight Setup → Map Display → Custom),
      *  e.g. a self-hosted MapTiler/TileServer endpoint. Same structure as the constants above.
-     *  Fixed 256px tile size — if a custom source actually serves 512px tiles this may render
-     *  soft/misaligned; not worth a second "tile size" field until that's actually hit. */
-    fun custom(tileUrlTemplate: String): String = """
+     *
+     *  THE TILE SIZE STAYS 256, ALSO FOR A SERVER THAT SENDS 512-PIXEL TILES. The map engine
+     *  then asks one zoom level higher and draws each tile at half its pixels, which is sharp
+     *  on this controller's dense screen. [CustomMapTiles.TOP_ZOOM] follows from this.
+     *
+     *  [local], when given, is drawn UNDER the online tiles (design decision). With a
+     *  network the online map covers it. With no network the online tiles do not come and the
+     *  saved ones show. The other order would cover a sharp online map with a soft saved one. */
+    fun custom(tileUrlTemplate: String, local: Local? = null): String {
+        val localSource = if (local == null) "" else """
+    "saved": {
+      "type": "raster",
+      "tiles": ["${jsonEscape(local.template)}"],
+      "tileSize": 256,
+      "minzoom": ${CustomMapTiles.BASE_ZOOM},
+      "maxzoom": ${local.maxZoom},
+      "bounds": [${local.bounds.joinToString(", ")}]
+    },"""
+        val localLayer = if (local == null) "" else """
+    { "id": "saved", "type": "raster", "source": "saved" },"""
+        return """
 {
   "version": 8,
-  "sources": {
+  "sources": {$localSource
     "custom": {
       "type": "raster",
       "tiles": ["${jsonEscape(tileUrlTemplate)}"],
@@ -74,11 +103,12 @@ object MaplibreStyle {
     }
   },
   "layers": [
-    { "id": "background", "type": "background", "paint": { "background-color": "#000000" } },
+    { "id": "background", "type": "background", "paint": { "background-color": "#000000" } },$localLayer
     { "id": "custom", "type": "raster", "source": "custom" }
   ]
 }
 """
+    }
 
     /**
      * Escapes a string for embedding in the style JSON.
@@ -110,16 +140,16 @@ object MaplibreStyle {
      */
     fun validateCustomUrl(raw: String): String? {
         val url = raw.trim()
-        if (url.isEmpty()) return "Enter a tile URL."
+        if (url.isEmpty()) return "Type the address of your map server."
         if (url.startsWith("http://", ignoreCase = true)) {
-            return "Use https:// — this controller blocks plain http, and the map would stay blank."
+            return "The address must start with https://. This controller blocks http, and the map would stay empty."
         }
         if (!url.startsWith("https://", ignoreCase = true)) {
-            return "The tile URL must start with https://"
+            return "The address must start with https://"
         }
         val missing = listOf("{z}", "{x}", "{y}").filterNot { url.contains(it, ignoreCase = true) }
         if (missing.isNotEmpty()) {
-            return "The tile URL needs ${missing.joinToString(" and ")} in it, " +
+            return "The address must contain ${missing.joinToString(" and ")}, " +
                 "for example https://example.com/tiles/{z}/{x}/{y}.png"
         }
         return null
@@ -142,12 +172,22 @@ object MaplibreStyle {
             .apply()
     }
 
+    /** The downloaded tiles for [url], when there are any for that address. */
+    private fun savedLocal(context: Context, url: String): Local? {
+        val template = CustomMapTiles.localTemplateFor(context, url) ?: return null
+        val saved = CustomMapTiles.saved(context) ?: return null
+        val b = saved.bounds
+        return Local(template, saved.maxZoom, listOf(b.west, b.south, b.east, b.north))
+    }
+
     /** Resolves the pilot's saved map-style choice (Pre-Flight Setup → Map Display) to the
      *  actual style JSON to pass to setStyle(). Falls back to hybrid (the pre-existing default)
      *  for "custom" with no URL saved yet, rather than requesting an empty tile source. */
     fun selectedStyleJson(context: Context): String = when (savedStyleChoice(context)) {
         "street" -> MAPBOX_STREETS
-        "custom" -> savedCustomUrl(context).let { if (it.isBlank()) SATELLITE_STREETS else custom(it) }
+        "custom" -> savedCustomUrl(context).let { url ->
+            if (url.isBlank()) SATELLITE_STREETS else custom(url, savedLocal(context, url))
+        }
         else -> SATELLITE_STREETS
     }
 }

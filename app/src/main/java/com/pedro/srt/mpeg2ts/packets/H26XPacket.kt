@@ -92,6 +92,7 @@ class H26XPacket(
       }
       val packetPosition = PacketPosition.SINGLE
       packets.add(MpegTsPacket(buffer.array(), MpegType.VIDEO, packetPosition, isKeyFrame))
+      com.dji.sdk.sample.tak.StreamDump.ts(buffer.array())   // DIAGNOSTIC (TAKPILOT2 CHANGE)
     }
     callback(packets)
   }

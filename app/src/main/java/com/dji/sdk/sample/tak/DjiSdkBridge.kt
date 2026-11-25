@@ -172,6 +172,10 @@ object DjiSdkBridge {
                 // avoidance settings are enforced pre-flight, which happens while the pilot
                 // is still on the home screen. Self-limits to airframes that have sensors.
                 DjiObstacleState.onProductConnected(appContext)
+                // Which aircraft is this — see ActiveAircraft. Reads only.
+                com.dji.sdk.sample.tak.aircraft.AircraftDetector.onProductConnected()
+                // A yaw setting left behind by a test build is put back. See GimbalYaw.
+                GimbalYaw.restoreLeftOver(appContext)
             }
 
             override fun onProductDisconnect(productId: Int) {
@@ -192,6 +196,8 @@ object DjiSdkBridge {
                 AircraftLights.resetOnDisconnect()
                 AircraftStorage.resetOnDisconnect()
                 ControlResponse.resetOnDisconnect()
+                GeoUnlock.resetOnDisconnect()
+                com.dji.sdk.sample.tak.aircraft.AircraftDetector.onProductDisconnected()
             }
 
             override fun onProductChanged(productId: Int) {
@@ -387,8 +393,8 @@ object DjiSdkBridge {
      * application (design decision).
      *
      * ⚠ THIS IS A DELIBERATE EXCEPTION TO FlightWarnings' "nothing is filtered out on the
-     * pilot's behalf" RULE. That rule was written after an earlier application hid "Cannot
-     * takeoff in a no-fly zone" through two flights, so weakening it is not free. Read that
+     * pilot's behalf" RULE. That rule exists because hiding a no-fly-zone
+     * fault can leave a refused takeoff unexplained, so weakening it is not free. Read that
      * rule before you add a code here, and do not add one to reduce clutter.
      *
      * The list is MEASURED, not guessed. Over one day of use the controller's HMS log recorded

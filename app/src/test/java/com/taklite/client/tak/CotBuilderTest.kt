@@ -45,9 +45,9 @@ class CotBuilderTest {
             "PILOT-1", "UAS-BRAVO-Pilot", "Cyan", "Team Member",
             45.1, -100.9, 35.0, 180.0, 0.0, 77,
             "TAKPilot2", "SmartController", "Android", "1.5.9",
-            "rtsp://server:8554/evo2")
+            "rtsp://server:8554/feed")
         assertTrue("<__video" in withVideo)
-        assertTrue("rtsp://server:8554/evo2" in withVideo)
+        assertTrue("rtsp://server:8554/feed" in withVideo)
 
         // The no-video overload must not emit an empty element for a stream that is not running.
         val without = CotBuilder.buildPLI(

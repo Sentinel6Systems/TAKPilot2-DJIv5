@@ -44,7 +44,7 @@ object TakBridgeHolder {
     private var cameraPointEnabled = false
     private var zoomFactor: Double = 1.0
 
-    // Calibrated camera field of view (degrees at 1x). Defaults are the published Mini 2 specs
+    // Calibrated camera field of view (degrees at 1x). Defaults are published specifications
     // (83 deg diagonal on a 16:9 frame); the real lens is whatever it is, which is what the FOV
     // calibration measures. Held here so the published FOV cone and the AR projection always
     // read the same numbers.
@@ -166,8 +166,31 @@ object TakBridgeHolder {
         // Diagonal -> horizontal under the live aspect (hFovFromDiagonal, shared with the
         // thermal fallback) — then narrowed by the display crop, which zooms exactly as a
         // real gear does.
-        return cropFov(hFovFromDiagonal(d, videoAspect))
+        //
+        // THE REPORTED FOCAL LENGTH IS NOT THE PICTURE'S (measured in flight). On the M30T
+        // the 16:9 video is 1.20 times as magnified as the reported figure says, on the wide
+        // and on the zoom camera. The profile of the aircraft gives the factor for the lens
+        // that is live; 1.0 on an aircraft that was not measured.
+        val profile = com.dji.sdk.sample.tak.aircraft.ActiveAircraft.profile
+        val factor = lensFocalFactor(
+            activeLens, profile.visibleFocalFactor, profile.thermalFocalFactor)
+        return cropFov(fovForFocalFactor(hFovFromDiagonal(d, videoAspect), factor))
     }
+
+    /**
+     * Where the live lens points against the gimbal's reported direction, degrees. Added to
+     * the camera bearing and pitch wherever they are used (the overlay, the look point, the
+     * marker drop, the published sensor direction), beside the pilot's own calibration.
+     */
+    val lensBearingOffset: Double
+        get() = com.dji.sdk.sample.tak.aircraft.ActiveAircraft.profile.let {
+            lensPointingOffset(activeLens, it.thermalYawOffsetDeg, it.thermalPitchOffsetDeg).first
+        }
+
+    val lensPitchOffset: Double
+        get() = com.dji.sdk.sample.tak.aircraft.ActiveAircraft.profile.let {
+            lensPointingOffset(activeLens, it.thermalYawOffsetDeg, it.thermalPitchOffsetDeg).second
+        }
 
     /**
      * The hybrid ladder's display crop, 1.0 = none. The camera reports the FOV of its GEAR;
@@ -198,16 +221,15 @@ object TakBridgeHolder {
     @Volatile var activeLens: CameraLens = CameraLens.EO
 
     /**
-     * The thermal lens's DIAGONAL field, degrees, for the fallback before the camera has
-     * answered. From the focal length MEASURED on the aircraft — `KeyCameraIRFocalLength`
-     * 527, a 52.7 mm equivalent — through the same equivalence [CameraFov] uses:
-     * `2·atan(43.27 / (2·52.7))`. DJI publishes 45 for this lens. The horizontal derives under
-     * the live aspect in [irHFov], the same way the live figure does.
+     * The thermal fallback as a HORIZONTAL field under the live picture shape, for the time
+     * before the camera has answered. The diagonal field of the lens comes from the profile of
+     * the aircraft ([com.dji.sdk.sample.tak.aircraft.AircraftProfile.thermalFallbackDfovDeg]).
+     * The horizontal field is calculated under the live aspect, the same as the live figure.
      */
-    const val IR_DFOV = 44.6
-
-    /** The thermal fallback as a HORIZONTAL field under the live picture shape. */
-    val irHFov: Double get() = hFovFromDiagonal(IR_DFOV, videoAspect)
+    val irHFov: Double
+        get() = hFovFromDiagonal(
+            com.dji.sdk.sample.tak.aircraft.ActiveAircraft.profile.thermalFallbackDfovDeg,
+            videoAspect)
 
     /**
      * The geoid separation N (`hae − msl`, metres) as the aircraft's receiver applies it, or
@@ -220,8 +242,8 @@ object TakBridgeHolder {
      * (`KeyTakeoffLocationAltitude`, EGM96 by DJI's own account); nothing in the surveyed
      * surface carries an ellipsoid height for a non-RTK aircraft. `KeyRTKTakeoffAltitudeInfo`
      * is the one candidate and it has not been read on the aircraft. Until one is, this stays
-     * null and a reported `hae` is used as it came — the datum mix (12.2 m where it has been
-     * measured) remains, and the overlay says so once per pass. Mark it UNKNOWN, never guess a
+     * null and a reported `hae` is used as it came — the datum mix (tens of metres in
+     * places) remains, and the overlay says so once per pass. Mark it UNKNOWN, never guess a
      * constant: a wrong N moves every non-ground contact by a fixed angle.
      */
     @Volatile var geoidSeparationM: Double? = null

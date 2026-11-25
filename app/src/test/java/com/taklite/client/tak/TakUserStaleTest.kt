@@ -14,7 +14,7 @@ import org.junit.Test
 class TakUserStaleTest {
 
     private fun user(staleTime: Long) =
-        TakUser("uid", "Target Res", 45.187, -100.845, 0.0, null, null, staleTime)
+        TakUser("uid", "Marker 1", 45.187, -100.845, 0.0, null, null, staleTime)
 
     @Test
     fun aPersistentMarkerPastItsStaleTimeIsNotStale() {

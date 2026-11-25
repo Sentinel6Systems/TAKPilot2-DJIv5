@@ -45,22 +45,28 @@ object CameraFov {
     /** Full-frame diagonal, mm — the reference the 35mm equivalence is defined against. */
     private const val FF_DIAGONAL_MM = 43.27
 
-    /** The wide camera's 35mm-equivalent focal length. MEASURED (optical=240 while wide is
-     *  live), and it matches DJI's published 24mm; used directly because the wide lens is
-     *  fixed and the hybrid key follows the ZOOM lens, which idles wherever it was left. */
-    private const val WIDE_F35_MM = 24.0
+    /** The wide camera's 35mm-equivalent focal length, from the aircraft's profile. Used
+     *  directly because the wide lens is fixed and the hybrid key follows the ZOOM lens,
+     *  which idles wherever it was left. */
+    private val wideF35Mm: Double
+        get() = com.dji.sdk.sample.tak.aircraft.ActiveAircraft.profile.wideF35Mm
 
     /**
      * Refreshes [TakBridgeHolder]'s camera-reported FOV for the live source.
      *
      * @param irLive  true when the INFRARED camera is the live stream source.
      * @param zoomRatio the ladder's read-back — only consulted to decide wide vs zoom lens.
+     * @param wideLive true when the WIDE camera is the live source on an aircraft whose 1X is
+     *   the wide camera (M30). Then the wide lens is used whatever the zoom camera holds. Always
+     *   false on the Matrice 4.
      */
     @Volatile
     private var lastRatio: Double = 0.0
 
-    fun refresh(irLive: Boolean, zoomRatio: Double) {
+    fun refresh(irLive: Boolean, zoomRatio: Double, wideLive: Boolean = false) {
         lastRatio = zoomRatio
+        if (wideLive) wideLiveSince++
+        val asked = wideLiveSince
         // The lens is told here, where every source change already arrives, so the FOV
         // fallback follows it at once — before the read below has answered, and even if the
         // aircraft refuses it. See TakBridgeHolder.activeLens.
@@ -73,6 +79,7 @@ object CameraFov {
                         CameraLensType.CAMERA_LENS_THERMAL),
                     object : CommonCallbacks.CompletionCallbackWithParam<Int> {
                         override fun onSuccess(value: Int?) {
+                            if (stale(asked, "thermal")) return
                             adopt(value?.let { it / 10.0 }, "thermal")
                         }
 
@@ -82,6 +89,8 @@ object CameraFov {
                     })
             }
 
+            wideLive -> adopt(wideF35Mm, "wide")
+
             zoomRatio > 1.0 -> {
                 KeyManager.getInstance().getValue(
                     KeyTools.createCameraKey(
@@ -89,6 +98,7 @@ object CameraFov {
                         CameraLensType.CAMERA_LENS_ZOOM),
                     object : CommonCallbacks.CompletionCallbackWithParam<Int> {
                         override fun onSuccess(value: Int?) {
+                            if (stale(asked, "zoom")) return
                             adopt(value?.let { it / 10.0 }, "zoom")
                         }
 
@@ -98,7 +108,7 @@ object CameraFov {
                     })
             }
 
-            else -> adopt(WIDE_F35_MM, "wide")
+            else -> adopt(wideF35Mm, "wide")
         }
     }
 
@@ -128,10 +138,31 @@ object CameraFov {
      * Null until the camera answers. Thermal is excluded by the caller — its focal length is
      * fixed and a "ratio" against the visible wide lens would be meaningless.
      */
-    fun displayRatio(): Double? = lastF35Mm?.let { (it / WIDE_F35_MM).coerceAtLeast(1.0) }
+    fun displayRatio(): Double? = lastF35Mm?.let { (it / wideF35Mm).coerceAtLeast(1.0) }
+
+    /**
+     * Counts the refreshes made with the wide camera live (M30). An answer to an EARLIER
+     * request that arrives after the wide camera went live is old: it must not replace the
+     * wide figure. Measured on an M30: a zoom answer came 22 ms after the wide figure and the
+     * field of view stayed 20 deg on an 84 deg picture.
+     *
+     * The count never moves on the Matrice 4, where wideLive is always false, so nothing
+     * there is ever discarded.
+     */
+    @Volatile
+    private var wideLiveSince = 0
+
+    private fun stale(asked: Int, lens: String): Boolean {
+        if (asked == wideLiveSince) return false
+        AppLog.i(TAG, "$lens focal length answered after the wide camera went live — ignored")
+        return true
+    }
 
     private fun adopt(f35mm: Double?, lens: String) {
-        if (f35mm == null || !f35mm.isFinite() || f35mm < 4.0 || f35mm > 2000.0) {
+        // The upper limit is the aircraft's: the M30's tele reaches 4800 mm at 200X, and a
+        // fixed 2000 mm refused every answer above about 83X (measured in flight).
+        val maxF35Mm = com.dji.sdk.sample.tak.aircraft.ActiveAircraft.profile.maxF35Mm
+        if (f35mm == null || !f35mm.isFinite() || f35mm < 4.0 || f35mm > maxF35Mm) {
             AppLog.w(TAG, "$lens focal length implausible ($f35mm mm) — keeping the previous FOV")
             return
         }

@@ -63,6 +63,25 @@ object AircraftStorage {
         get() = location == CameraStorageLocation.INTERNAL ||
             location == CameraStorageLocation.INTERNAL_SSD
 
+    /** When the camera last ANSWERED the card state (`elapsedRealtime`), 0 before any answer.
+     *  A refused read leaves [sdState] as it was, so this is what says the state is new. */
+    @Volatile
+    var sdStateReadAtMs: Long = 0L
+        private set
+
+    /**
+     * Why the card cannot be written to, or null when the card is not the reason. A refused
+     * REC or photo names this instead of the camera's empty refusal. See [StorageRefusalPolicy].
+     *
+     * @param notBeforeMs only a card state the camera answered at or after this time counts.
+     *   A state read on another screen minutes ago does not explain a refusal now: a card put
+     *   in since then would still be named as missing.
+     */
+    fun refusalReason(notBeforeMs: Long): String? =
+        if (sdStateReadAtMs >= notBeforeMs && sdStateReadAtMs != 0L)
+            StorageRefusalPolicy.reason(sdState?.name)
+        else null
+
     fun refresh(onDone: (() -> Unit)? = null) {
         // Answer once: this SDK fires some completion callbacks twice, and the three
         // getters below answer on SDK threads. The old counter was a plain `var` tested with
@@ -90,7 +109,11 @@ object AircraftStorage {
         KeyManager.getInstance().getValue(
             KeyTools.createKey(CameraKey.KeyCameraSDCardState, MAIN_CAM),
             object : CommonCallbacks.CompletionCallbackWithParam<CameraSDCardState> {
-                override fun onSuccess(value: CameraSDCardState?) { sdState = value; step() }
+                override fun onSuccess(value: CameraSDCardState?) {
+                    sdState = value
+                    sdStateReadAtMs = android.os.SystemClock.elapsedRealtime()
+                    step()
+                }
                 override fun onFailure(error: IDJIError) { step() }
             })
 
@@ -144,6 +167,7 @@ object AircraftStorage {
     fun resetOnDisconnect() {
         location = null
         sdState = null
+        sdStateReadAtMs = 0L
         sdFreeMb = null
         sdTotalMb = null
     }

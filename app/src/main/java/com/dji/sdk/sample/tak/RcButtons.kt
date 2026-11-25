@@ -16,9 +16,9 @@ import dji.v5.manager.KeyManager
  * screen is FED through [onC1]. Armed by the flight screen while it is up, disarmed when it
  * goes — the holder is this object, so a stale activity cannot keep the listen alive.
  *
- * Today only C1 has a consumer: the IR toggle, beside L3. The others are
- * listened and logged so the log shows they reach the application; a function waits for a
- * decision, not for plumbing. The keys are `DJIRemoteControllerKey`'s, not
+ * C1 is the IR toggle, beside L3. C2 centres the gimbal pan (design decision).
+ * C4 is a DIAL on the M30's controller, the first DJI RC Plus, and zooms the tele
+ * there (`KeyScrollWheel`). C3 is listened and logged only; a function waits for a decision. The keys are `DJIRemoteControllerKey`'s, not
  * `RemoteControllerKey`'s — checked against the 5.18 jar with javap.
  */
 object RcButtons {
@@ -39,6 +39,12 @@ object RcButtons {
      */
     @Volatile var onShutter: (() -> Unit)? = null
 
+    /** Fed on the DOWN edge of C2: centre the gimbal pan. On the SDK's thread. */
+    @Volatile var onC2: (() -> Unit)? = null
+
+    /** Fed with each C4 dial report (`KeyScrollWheel`): notches, signed. M30 tele zoom. */
+    @Volatile var onC4Dial: ((Int) -> Unit)? = null
+
     private val holder = Any()
     private var armed = false
 
@@ -52,7 +58,10 @@ object RcButtons {
             }
         }
         DJIRemoteControllerKey.KeyCustomButton2Down.create().listen(holder) { down ->
-            if (down == true) AppLog.i(TAG, "controller button C2 — no function assigned")
+            if (down == true) {
+                AppLog.i(TAG, "controller button C2 — centre the gimbal pan")
+                onC2?.invoke()
+            }
         }
         DJIRemoteControllerKey.KeyCustomButton3Down.create().listen(holder) { down ->
             if (down == true) AppLog.i(TAG, "controller button C3 — no function assigned")
@@ -71,7 +80,14 @@ object RcButtons {
         DJIRemoteControllerKey.KeyRecordButtonDown.create().listen(holder) { down ->
             if (down == true) AppLog.i(TAG, "controller RECORD key down (left shoulder) — MSDK path")
         }
-        AppLog.i(TAG, "C1-C3, shutter and record listens armed")
+        // THE M30 CONTROLLER'S C4 DIAL reports here (measured): notches per report.
+        DJIRemoteControllerKey.KeyScrollWheel.create().listen(holder) { v ->
+            if (v != null && v != 0) {
+                AppLog.v(TAG, "controller C4 dial (scroll wheel): $v")
+                onC4Dial?.invoke(v)
+            }
+        }
+        AppLog.i(TAG, "C1-C3, C4 dial, shutter and record listens armed")
     }
 
     fun disarm() {

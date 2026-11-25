@@ -52,8 +52,8 @@ object AircraftLights {
      *
      * ⚠ This group includes the STATUS INDICATOR, the rear flashing red/green that is how the
      * airframe reports its own health at a glance. Turning the motor LEDs off turns that
-     * signal off with them — a deliberate decision, because a pilot going dark
-     * needs the aircraft dark, and a status light that stayed lit would defeat the point.
+     * signal off with them — a deliberate decision, because a pilot who switches the lights off
+     * wants all of them off, and a status light that stayed lit would defeat the point.
      */
     @Volatile
     var motorLedsOn: Boolean? = null
@@ -243,7 +243,7 @@ object AircraftLights {
      * caller was trying to preserve. Found on a fresh start: the pill came up grey
      * (state unknown, the aircraft had not answered yet) and the first tap turned the beacon
      * on as well as the motor LEDs. Refusing is the honest answer; guessing moves a light the
-     * pilot did not ask for, in the dark, on an aircraft they may be trying to hide.
+     * pilot did not ask for.
      */
     private fun requireState(): LEDsSettings? {
         // The cached value from the last successful async read. Not a fresh fetch: the read

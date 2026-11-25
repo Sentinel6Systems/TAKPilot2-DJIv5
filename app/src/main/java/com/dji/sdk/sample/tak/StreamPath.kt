@@ -25,8 +25,8 @@ import java.security.SecureRandom
  *   <broadcast id>-<token>-Low         randomize ON
  * ```
  *
- * The `-Low` suffix stays LAST: the media server's path rules and its transcode logic key on a
- * name that ends in `-Low`, and its per-organisation rules key on the `<org>-` prefix the pilot
+ * The `-Low` suffix stays LAST: a media server may key its rules on a suffix or a prefix
+ * of the path — a name that ends in `-Low`, or a prefix the pilot
  * types at the front of the broadcast id. The token goes between the two so that both survive.
  *
  * ⚠ **THE SUFFIX IS UNCONDITIONAL, AND THAT IS A PRODUCT RULE** (design decision): a live

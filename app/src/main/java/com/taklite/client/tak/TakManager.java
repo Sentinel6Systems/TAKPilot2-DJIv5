@@ -554,7 +554,7 @@ public class TakManager implements TakClient.TakClientListener {
         //
         // ⚠ THE SECOND CONNECTION DOES NOT REPEAT THE WIRE. The video split makes this method
         // run TWICE per outbound message, and when both copies logged the whole event, `CoT OUT`
-        // measured 30.7 % of a log file that filled 1 MB every 132 s (7.95 KB/s), and AppLog
+        // measured about 30 % of a log file that filled about 1 MB every two minutes, and AppLog
         // flushes synchronously on the calling thread every 8 KB — about once a second, each
         // flush a FileWriter open/append/close plus a MediaStore write under a global lock.
         // Halving the largest producer is the cheapest fix available.
@@ -961,11 +961,11 @@ public class TakManager implements TakClient.TakClientListener {
         String redacted = redactCredentials(xml);
         AppLog.d(TAG, "CoT received: " + redacted.substring(0, Math.min(redacted.length(), 200)));
         // t-x-g-c is the server saying "your channels changed, read them again". It arrives
-        // whether the change came from this controller or from an administrator in TAK Portal,
+        // whether the change came from this controller or from an administrator on the server,
         // and it arrives about a tenth of a second after the change — see the group-change
         // listener below for why this is better than a timer.
-        // BOTH QUOTE STYLES. This server double-quotes everything it relays, thus one style
-        // works today — but TAKAware single-quotes its own CoT, so the style is the sender's
+        // BOTH QUOTE STYLES. A server may double-quote what it relays, thus one style
+        // can work — but TAKAware single-quotes its own CoT, so the style is the sender's
         // habit and not a rule. A quoting change would have stopped channel updates with no
         // error at all. The worst case is mild: without this the screen falls back to reading
         // on open, which is what it did before the listener existed.
@@ -1158,12 +1158,12 @@ public class TakManager implements TakClient.TakClientListener {
      * or the 72-hour eviction in TakMapMarkers removes them.
      *
      * ⚠ THIS EXEMPTION MUST NEVER REACH AIR TRACKS. Unbounded contact retention is what once
-     * OOM-killed the flight app in the air. {@link CotParser#isPersistentType} is where that is
+     * OOM-killed the flight app. {@link CotParser#isPersistentType} is where that is
      * enforced; read it before widening what counts as persistent.
      */
     private void removeStaleUsers() {
         // RETENTION WATCHDOG. This count is the number that mattered when the process was
-        // OOM-killed in the air: the map held 161 distinct aircraft while the live picture
+        // OOM-killed: the map held many distinct aircraft while the live picture
         // showed a handful. It is cheap (one line per 30 s sweep) and it is the only thing
         // that makes a slow retention leak visible before it becomes a crash.
         //

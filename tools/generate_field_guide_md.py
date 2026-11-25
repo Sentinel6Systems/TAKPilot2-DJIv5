@@ -9,35 +9,63 @@ FieldGuideActivity.kt, so the two cannot disagree.
 Usage:
     python3 tools/generate_field_guide_md.py [output.md]
 
-Default output is FieldGuide.md at the repository root.
+Default output is FieldGuide.md at the repository root. The header of the handout names the
+version and the branch it was made from, and the script says so when it replaces a handout
+from a different branch.
 
-The parser reads the builder calls (title/lede/section/sub/body/bullet/note/warn/entry) in
-source order. It is deliberately strict: an unknown string template or an unparsable argument
+The guide is a set of tabs. `buildTab` in the activity maps each GuideTab to one `tab…`
+function. This script prints those functions in the order of the rail (FieldGuideTabs.kt),
+each under the name of its tab, with a contents list at the top.
+
+The parser reads the builder calls (title/lede/sub/body/bullet/steps/table/note/warn/entry)
+in source order. It is deliberately strict: an unknown string template or an unparsable argument
 raises instead of writing a plausible-looking file with a hole in it. A silent hole is how the
 old copy became wrong.
 """
 
 import os
 import re
+import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 GUIDE = os.path.join(REPO, "app/src/main/java/com/dji/sdk/sample/takpilot2/FieldGuideActivity.kt")
+TABS = os.path.join(REPO, "app/src/main/java/com/dji/sdk/sample/takpilot2/FieldGuideTabs.kt")
 TAK_PKG = os.path.join(REPO, "app/src/main/java/com/dji/sdk/sample/tak")
 BUILD_GRADLE = os.path.join(REPO, "app/build.gradle")
 
-CALLS = ("title", "lede", "section", "sub", "body", "bullet", "note", "warn", "entry",
+CALLS = ("title", "lede", "sub", "body", "bullet", "steps", "table", "note", "warn", "entry",
          "divider")
 
-# onCreate calls these, then adds its own closing text. Walking the file top-to-bottom would
-# put that closing text BEFORE the sections, because the functions are defined further down —
-# so onCreate drives the order and these are spliced in where it calls them.
-# ⚠ EVERY section function onCreate calls must be listed, or its whole section is silently
-# missing from the printed handout: a call not named here never matches the pattern below.
-# (sectionAimOffsets was once absent, and the handout had no AR aim-offset section.)
-SECTION_FUNS = ("sectionOne", "sectionTwo", "sectionThree", "sectionAimOffsets",
-                "sectionFour", "sectionFive")
+# The cells of one table row are divided by this, in the guide's source and here.
+CELL = " | "
+
+
+def tab_labels(src):
+    """(NAME, label) of each GuideTab, in rail order: `NAME("Label", GROUP)` in FieldGuideTabs.kt."""
+    body = src[src.index("enum class GuideTab"):]
+    body = body[:body.index("\n}")]
+    return re.findall(r'(?m)^\s+([A-Z_]+)\("([^"]+)",', body)
+
+
+def tab_funs(src):
+    """The `tab…` function of each tab, by the NAME of its GuideTab: the branches of
+    `buildTab`'s `when`.
+
+    ⚠ BY NAME, NOT BY POSITION. The `when` compiles in any order, so a branch that is moved
+    must not put one tab's text under the heading of a different tab.
+
+    ⚠ A tab function that `buildTab` does not name is not in the application and not in the
+    handout. A branch that does not fit the pattern is an error here, not a missing tab.
+    """
+    body = extract_fun(src, "buildTab")
+    pairs = re.findall(r"GuideTab\.(\w+)\s*->\s*(tab\w+)\(\)", body)
+    funs = dict(pairs)
+    if len(pairs) != body.count("->") or len(funs) != len(pairs):
+        raise ValueError("buildTab has a branch that is not `GuideTab.X -> tabY()`, "
+                         "or two branches for one tab")
+    return funs
 
 
 def extract_fun(src, name):
@@ -190,8 +218,12 @@ def unescape(text, consts):
 
 
 def joined(arg, consts):
-    """A Kotlin "a" + "b" concatenation, flattened."""
-    return unescape("".join(literals(arg)), consts)
+    """A Kotlin "a" + "b" concatenation, flattened, and safe to print as Markdown.
+
+    ⚠ `<` IS ESCAPED. A placeholder such as <CALLSIGN> is an HTML tag to a Markdown viewer,
+    which then shows nothing where the word was.
+    """
+    return unescape("".join(literals(arg)), consts).replace("<", "\\<")
 
 
 def caption_side(pair_src):
@@ -221,10 +253,10 @@ def caption_side(pair_src):
 
 
 def parse(src, consts, full=None):
-    """The builder calls from `src`, in the order onCreate reaches them, as (kind, payload)."""
+    """The builder calls from `src`, in source order, as (kind, payload)."""
     full = src if full is None else full
     items, i = [], 0
-    pattern = re.compile(r"\b(%s)\(" % "|".join(CALLS + SECTION_FUNS))
+    pattern = re.compile(r"\b(%s)\(" % "|".join(CALLS))
     while i < len(src):
         m = pattern.search(src, i)
         if not m:
@@ -239,9 +271,7 @@ def parse(src, consts, full=None):
         end = balanced(src, open_idx)
         inner = src[open_idx + 1:end - 1]
         kind = m.group(1)
-        if kind in SECTION_FUNS:
-            items += parse(extract_fun(full, kind), consts, full)
-        elif kind == "divider":
+        if kind == "divider":
             items.append((kind, ""))
         elif kind == "entry":
             args = split_args(inner)
@@ -266,6 +296,15 @@ def parse(src, consts, full=None):
                 "what": joined(args[2], consts),
                 "caveats": [c for c in caveats if c],
             }))
+        elif kind in ("steps", "table"):
+            rows = [joined(a, consts) for a in split_args(inner)]
+            if not rows or not all(rows):
+                raise ValueError("%s() with an empty argument near: %s" % (kind, inner[:60]))
+            if kind == "table":
+                rows = [[c.strip() for c in r.split(CELL)] for r in rows]
+                if len(rows) < 2 or len({len(r) for r in rows}) != 1:
+                    raise ValueError("table() rows differ in length near: %s" % inner[:60])
+            items.append((kind, rows))
         else:
             items.append((kind, joined(inner, consts)))
         i = end
@@ -330,10 +369,36 @@ def render_prose(text):
     return "\n\n".join(out)
 
 
-def version_name():
+SOURCE_LINE = "Made from: "
+
+
+def source_id():
+    """What the handout describes: the version name and the git branch.
+
+    ⚠ THE BRANCH IS PART OF IT. The version name does not change between branches, so without
+    the branch a handout from a different branch reads as the released guide. No build number and no date:
+    the same guide text must give the same file.
+    """
     with open(BUILD_GRADLE, encoding="utf-8") as fh:
-        m = re.search(r'versionName\s+"([^"]+)"', fh.read())
-    return m.group(1) if m else "unknown"
+        name = re.search(r'versionName\s+"([^"]+)"', fh.read())
+    try:
+        branch = subprocess.run(
+            ["git", "-C", REPO, "rev-parse", "--abbrev-ref", "HEAD"],
+            capture_output=True, text=True, check=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        branch = ""
+    return "version %s, branch %s" % (name.group(1) if name else "unknown", branch or "unknown")
+
+
+def source_of(path):
+    """The `Made from:` text of a handout that is on disk, or None."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            head = fh.read(2000)
+    except OSError:
+        return None
+    m = re.search(r"(?m)^%s(.*)$" % re.escape(SOURCE_LINE), head)
+    return m.group(1).strip() if m else None
 
 
 def main():
@@ -341,9 +406,32 @@ def main():
     with open(GUIDE, encoding="utf-8") as fh:
         src = fh.read()
 
-    items = parse(extract_fun(src, "onCreate"), scan_constants(), src)
+    with open(TABS, encoding="utf-8") as fh:
+        tabs = tab_labels(fh.read())
+    labels = [label for _, label in tabs]
+    funs = tab_funs(src)
+    if not tabs or {name for name, _ in tabs} != set(funs):
+        raise SystemExit("the tabs of FieldGuideTabs.kt are not the branches of buildTab: %s" %
+                         sorted({name for name, _ in tabs} ^ set(funs)))
+
+    consts = scan_constants()
+    items = []
+    for name, label in tabs:
+        fun = funs[name]
+        tab = parse(extract_fun(src, fun), consts, src)
+        if not tab:
+            raise SystemExit("tab %s (%s) has no text" % (label, fun))
+        # The first tab opens with the guide's title; every other tab with its own name.
+        if tab[0][0] != "title":
+            items.append(("section", label))
+        items += tab
     if not any(k == "entry" for k, _ in items):
         raise SystemExit("parsed no control entries — the guide's structure changed")
+
+    source = source_id()
+    before = source_of(dest)
+    if before and before.rsplit("branch ", 1)[-1] != source.rsplit("branch ", 1)[-1]:
+        print("NOTE: this replaces a handout made from a different branch (%s)." % before)
 
     md = [
         "<!--",
@@ -358,7 +446,7 @@ def main():
         "The guide text is written in ASD-STE100 Simplified Technical English. See the",
         "KDoc on FieldGuideActivity for the rule set to hold edits to.",
         "",
-        "App version: %s" % version_name(),
+        SOURCE_LINE + source,
         "-->",
         "",
     ]
@@ -368,6 +456,7 @@ def main():
             md += ["# %s" % payload, ""]
         elif kind == "lede":
             md += ["*%s*" % payload, ""]
+            md += ["**Contents:** " + " · ".join(labels), ""]
         elif kind == "section":
             md += ["## %s" % payload, ""]
         elif kind == "sub":
@@ -378,6 +467,13 @@ def main():
             md += [render_prose(payload), ""]
         elif kind == "bullet":
             md += ["- %s" % payload, ""]
+        elif kind == "steps":
+            md += ["%d. %s" % (n, line) for n, line in enumerate(payload, 1)] + [""]
+        elif kind == "table":
+            md += ["| %s |" % " | ".join(payload[0]),
+                   "|%s|" % "|".join(["---"] * len(payload[0]))]
+            md += ["| %s |" % " | ".join(row) for row in payload[1:]]
+            md += [""]
         elif kind == "note":
             md += ["> **NOTE** — %s" % payload.replace("\n", " "), ""]
         elif kind == "warn":
@@ -396,8 +492,8 @@ def main():
 
     with open(dest, "w", encoding="utf-8") as fh:
         fh.write(text)
-    print("wrote %s (%d bytes, %d entries)" % (
-        dest, len(text), sum(1 for k, _ in items if k == "entry")))
+    print("wrote %s (%d bytes, %d tabs, %d entries)" % (
+        dest, len(text), len(labels), sum(1 for k, _ in items if k == "entry")))
 
 
 if __name__ == "__main__":

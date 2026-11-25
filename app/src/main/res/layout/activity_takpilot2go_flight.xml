@@ -28,7 +28,7 @@
          itself from the same videoRect the crosshair uses, so nothing lands under the HUD
          column). Above the crosshair so a close-range warning is never occluded by it, below
          the toolbar and diagnostics banner. Draws nothing at all on an aircraft without
-         obstacle sensors (Mini 2). -->
+         obstacle sensors. -->
     <com.dji.sdk.sample.takpilot2.ObstacleEdgeView
         android:id="@+id/flightObstacles"
         android:layout_width="match_parent"
@@ -256,20 +256,20 @@
         android:visibility="gone" />
 
     <!-- BVLOS antenna-aim arc: the
-         controller's antennas are directional, and during authorized BVLOS work the pilot
-         cannot see the aircraft to face it. Pilot dot at the centre, aircraft marker riding
+         controller's antennas are directional, and when the aircraft is out of sight the pilot
+         cannot see it to face it. Pilot dot at the centre, aircraft marker riding
          the arc, marker at the TOP of the arc means the antennas face the aircraft. Bottom
          centre, clear of the bottom-left radar labels and the right HUD column. Hidden until
          the flight screen has a compass facing, a pilot fix, and an aircraft fix.
          ⚠ NOT bottom-centre any more: the warning banner lives bottom-left and
          ran under the arc. It sits in the strip between the banner's furthest edge and the
-         HUD column — see flight_antenna_arc_margin_start for the derivation. -->
+         HUD column — see flight_antenna_arc_margin_end for where it is now (against the small map). -->
     <com.dji.sdk.sample.takpilot2.AntennaAimView
         android:id="@+id/fpvAntennaArc"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_gravity="bottom|start"
-        android:layout_marginStart="@dimen/flight_antenna_arc_margin_start"
+        android:layout_gravity="bottom|end"
+        android:layout_marginEnd="@dimen/flight_antenna_arc_margin_end"
         android:layout_marginBottom="12dp"
         android:visibility="gone" />
 
@@ -308,7 +308,7 @@
              translucent backing.
 
              WHY A PANEL: this text sits over live video whose brightness the pilot does not
-             control, and light ground — snow, wet asphalt, a white roof — washes bare text out.
+             control, and bright ground washes bare text out.
              The drop shadow in hudText helps and is not enough by itself.
 
              PANEL WIDTH IS THE MAP'S WIDTH, not wrap_content: the map is the widest thing in
@@ -318,7 +318,7 @@
              Children are match_parent so they inset with the panel's padding. -->
         <!-- ⚠ THE TRANSLUCENT PANEL IS GONE and the readouts carry a BLACK
              OUTLINE instead — see OutlinedTextView. The panel stopped white text washing out
-             over snow, wet asphalt or a white roof, and it worked, but it covered live video the
+             over bright ground, and it worked, but it covered live video the
              pilot flies from; its opacity was walked 55 % to 40 % to 20 % chasing
              that trade. An outline is legible on any background and covers only the pixels
              around the glyphs.
@@ -420,6 +420,15 @@
                  is a real accuracy warning rather than decoration. See updateGimbalPitch. -->
             <com.dji.sdk.sample.takpilot2.OutlinedTextView
                 android:id="@+id/fpvGimbalPitch"
+                style="@style/flightReadoutText"
+                android:gravity="end"
+                android:text="" />
+
+            <!-- Gimbal pan relative to the aircraft's nose, under
+                 the pitch line it pairs with. The 4dp bottom margin moved here from the pitch
+                 line, so the group's height grows by one readout line only. See GimbalYawText. -->
+            <com.dji.sdk.sample.takpilot2.OutlinedTextView
+                android:id="@+id/fpvGimbalYaw"
                 style="@style/flightReadoutText"
                 android:layout_marginBottom="4dp"
                 android:gravity="end"
@@ -666,6 +675,17 @@
             android:layout_height="@dimen/hud_column_pill_height"
             android:layout_marginEnd="10dp"
             android:contentDescription="Battery" />
+
+        <!-- THE SECOND BATTERY on a two-battery aircraft (M30): the
+             gauge above is then the LEFT battery and this one the RIGHT, as DJI Pilot 2 shows
+             them. Gone on a one-battery aircraft. The CoT carries the combined figure. -->
+        <com.dji.sdk.sample.takpilot2.BatteryGaugeView
+            android:id="@+id/toolbarBattery2"
+            android:layout_width="@dimen/hud_column_pill_height"
+            android:layout_height="@dimen/hud_column_pill_height"
+            android:layout_marginEnd="10dp"
+            android:contentDescription="Right battery"
+            android:visibility="gone" />
 
         <!-- Signal and GPS put the number BESIDE the icon. They were
              stacked under it for a while to buy the action cluster 64dp of this bar's

@@ -37,7 +37,7 @@ class SrtReadAdvertiseTest {
         advertisePassphrase = phrase,
     )
 
-    /** The worked example from the live test, field for field. */
+    /** The worked example, field for field. */
     @Test
     fun `the advertised srt url matches the reference document`() {
         assertEquals(

@@ -269,8 +269,8 @@ class VideoTransportUrlTest {
 
     @Test
     fun theDefaultIsOneThousandMilliseconds() {
-        // Raised from 500 (design decision): an aircraft at range on a congested
-        // tower sees a worse RTT than the 116 ms ground path the original number was scaled
+        // Raised from 500 (design decision): an aircraft at range on a slow
+        // path sees a worse RTT than the typical RTT the original number was scaled
         // to, never a better one. A change here is a change to what every pilot flies, and
         // to how far behind the aircraft the team is watching — see the class doc on the
         // constant for the measurement, the trade and how to tell whether it is still right.
@@ -305,7 +305,7 @@ class VideoTransportUrlTest {
     }
 
     /** The budget has to hold several round trips or a repair lands after its own deadline —
-     *  which is the 250 ms failure the ground test measured. */
+     *  which is how a budget of about two round trips fails. */
     @Test
     fun theDefaultIsAtLeastThreeRoundTripsOnTheMeasuredPath() {
         val measuredRttMs = 116

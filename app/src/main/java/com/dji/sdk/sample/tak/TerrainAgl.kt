@@ -24,7 +24,7 @@ import com.taklite.util.AppLog
  *
  * **The takeoff reference is latched, not re-read.** It's captured from the home location the
  * first time one is available, because at that moment home *is* the takeoff point — but the
- * pilot can move the home point mid-flight (long-press RTH resets it to the phone's position).
+ * pilot can move the home point mid-flight (long-press RTH resets it to the controller's position).
  * The aircraft's altitude stays referenced to where it actually took off, so the terrain
  * reference has to as well; re-reading it from a moved home point would silently corrupt the
  * correction by the terrain difference between the two.

@@ -36,11 +36,13 @@ import com.taklite.util.AppLog
  * Whichever mode is preferred, the other stays in the ladder underneath, so a device that does
  * not declare the first choice still configures.
  *
- * ## Baseline profile
+ * ## High profile, no B-frames
  *
- * H.264 Baseline, not High. Baseline has no B-frames, which matters beyond compatibility:
- * B-frames reorder output, adding latency to a feed whose whole purpose is telling a pilot what
- * is happening now, and they complicate the RTSP packetiser's timestamping.
+ * H.264 High with KEY_MAX_B_FRAMES = 0 (Baseline before). B-frames reorder output,
+ * adding latency to a feed whose whole purpose is telling a pilot what is happening now, and
+ * they complicate the packetiser's timestamping; Baseline forbade them by construction. High
+ * only permits them, the key forbids them, and High's CABAC and 8x8 transform gave the same
+ * picture for about 20 % less data on the M30's controller. See [VideoCodec.H264].
  *
  * KEY_LEVEL is sent alongside KEY_PROFILE. Legacy OMX components commonly reject a profile
  * given without a matching level — an encoder on another controller model failed configure
@@ -73,21 +75,37 @@ object EncoderConfig {
     ): Pair<MediaCodec, String>? {
         data class Variant(val name: String, val apply: (MediaFormat) -> Unit)
 
+        val level = codec.levelFor(w, h)
         val variants = bitrateModes(preferVbr, codec.mime).flatMap { mode ->
             val label = modeLabel(mode)
             listOf(
                 Variant("full (profile+level, $label, max-fps)") { f ->
                     f.setInteger(MediaFormat.KEY_BITRATE_MODE, mode)
                     f.setInteger(MediaFormat.KEY_PROFILE, codec.profile)
-                    f.setInteger(MediaFormat.KEY_LEVEL, codec.level)
-                    if (Build.VERSION.SDK_INT >= 30) {
+                    f.setInteger(MediaFormat.KEY_LEVEL, level)
+                    // ⚠ FROM ANDROID 10 (API 29), NOT 11. The key is public since API 29. The gate
+                    // was at 30, and the M30's controller (first DJI RC Plus, Android 10) then
+                    // got NO frame-rate cap: the encoder took the panel's ~52 fps while told 15.
+                    // The bitrate went over 3.5x the frames, and "a keyframe each 2 s" (counted
+                    // in frames) came each 0.5 s — a blocky H.264 picture (measured).
+                    // Devices on Android 11 and later are not changed by this.
+                    if (Build.VERSION.SDK_INT >= 29) {
                         f.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, fps.toFloat())
                     }
                 },
                 Variant("no max-fps ($label)") { f ->
                     f.setInteger(MediaFormat.KEY_BITRATE_MODE, mode)
                     f.setInteger(MediaFormat.KEY_PROFILE, codec.profile)
-                    f.setInteger(MediaFormat.KEY_LEVEL, codec.level)
+                    f.setInteger(MediaFormat.KEY_LEVEL, level)
+                },
+                // KEEP THE FRAME-RATE CAP WHEN THE PROFILE KEYS GO.
+                // Without this rung an encoder that refuses the profile or level
+                // also lost the cap, and took the panel's ~52 fps on a 15 fps budget.
+                Variant("max-fps only ($label, no profile/level)") { f ->
+                    f.setInteger(MediaFormat.KEY_BITRATE_MODE, mode)
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        f.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, fps.toFloat())
+                    }
                 },
                 Variant("$label only (no profile/level)") { f ->
                     f.setInteger(MediaFormat.KEY_BITRATE_MODE, mode)
@@ -101,6 +119,9 @@ object EncoderConfig {
                 setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps)
                 setInteger(MediaFormat.KEY_FRAME_RATE, fps)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, iFrameIntervalS)
+                // NO B-FRAMES, said out loud: H.264 High and HEVC Main both allow
+                // them, and a live screen feed cannot show a frame that waits on a later one.
+                if (android.os.Build.VERSION.SDK_INT >= 29) setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
                 v.apply(this)
             }
             val enc = runCatching { MediaCodec.createEncoderByType(codec.mime) }.getOrNull() ?: return null

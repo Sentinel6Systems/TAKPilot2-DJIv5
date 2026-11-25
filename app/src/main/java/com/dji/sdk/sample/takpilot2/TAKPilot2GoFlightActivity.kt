@@ -21,6 +21,7 @@ import com.dji.sdk.sample.R
 import com.dji.sdk.sample.tak.ArSettings
 import com.dji.sdk.sample.tak.AircraftAccessories
 import com.dji.sdk.sample.tak.AircraftLights
+import com.dji.sdk.sample.tak.AircraftStorage
 import com.dji.sdk.sample.tak.AppMode
 import com.dji.sdk.sample.tak.SpeakerBroadcast
 import com.dji.sdk.sample.tak.SpeakerMessages
@@ -104,6 +105,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
     private lateinit var noVideoCover: View
     private lateinit var fpvOverlayText: TextView
     private lateinit var toolbarBattery: BatteryGaugeView
+    private lateinit var toolbarBattery2: BatteryGaugeView
     private lateinit var toolbarGps: TextView
     private lateinit var toolbarGpsIcon: ImageView
     private lateinit var toolbarTakDot: ImageView
@@ -126,6 +128,22 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
      *  source switch — the zoom-follow logic must know which camera the pilot is LOOKING at,
      *  and inferring it from the display ratio broke the moment ratios went fractional. */
     private var teleLive = false
+    /**
+     * True while the WIDE camera is the live stream source ON AN AIRCRAFT WHOSE 1X IS THE WIDE
+     * CAMERA ([VisibleScheme.WIDE_THEN_ZOOM], the M30). Always false on the Matrice 4, where
+     * the zoom stream is the only visible source. Set only through [liveWide].
+     */
+    private var wideLive = false
+
+    /** True when 1X is the wide camera on this aircraft. See [wideLive]. */
+    private fun wideIsOneX(): Boolean =
+        com.dji.sdk.sample.tak.aircraft.ActiveAircraft.profile.visibleScheme ==
+            com.dji.sdk.sample.tak.aircraft.VisibleScheme.WIDE_THEN_ZOOM
+
+    /** The value for [wideLive] for a source the aircraft reported. */
+    private fun liveWide(source: CameraVideoStreamSourceType?): Boolean =
+        wideIsOneX() && source == CameraVideoStreamSourceType.WIDE_CAMERA
+
     /** True while a source switch is in flight; follow events hold off until it lands. */
     private var sourceSwitchPending = false
     private var irPalette = 0
@@ -134,6 +152,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
     private lateinit var fpvHomeDistance: TextView
     private lateinit var fpvClock: TextView
     private lateinit var fpvGimbalPitch: TextView
+    private lateinit var fpvGimbalYaw: TextView
     private lateinit var crosshairView: CrosshairView
     private lateinit var arOverlay: ArOverlayView
     private lateinit var arButton: TextView
@@ -566,11 +585,28 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
         fpvHomeDistance = findViewById(R.id.fpvHomeDistance)
         fpvClock = findViewById(R.id.fpvClock)
         fpvGimbalPitch = findViewById(R.id.fpvGimbalPitch)
+        fpvGimbalYaw = findViewById(R.id.fpvGimbalYaw)
         fpvMediaMode = findViewById(R.id.fpvMediaMode)
         fpvMediaMode.onModeRequested = { wanted -> onMediaModeRequested(wanted) }
         // C1 is a second route to the IR toggle beside L3. The listen lives in
         // RcButtons (one owner); this screen is fed, and only while it is up.
         com.dji.sdk.sample.tak.RcButtons.onC1 = { runOnUiThread { if (irButton.isEnabled) onIrTapped() } }
+        // The aircraft can tell what it is after this screen opens (the camera answers late).
+        // That answer decides if the IR button shows.
+        com.dji.sdk.sample.tak.aircraft.ActiveAircraft.onChanged = {
+            runOnUiThread {
+                if (::irPaletteButton.isInitialized) renderIrButtons()
+                renderVisionAssistLabel()
+                // The M30 said what it is after this screen opened.
+                if (resumed) startDialZoom()
+            }
+        }
+        // THE M30's C4 DIAL — see onC4Zoom. Never reports on the Matrice 4's controller.
+        com.dji.sdk.sample.tak.RcButtons.onC4Dial = { n -> runOnUiThread { onC4Zoom(n) } }
+        // C2 CENTRES THE GIMBAL PAN, on every aircraft (design decision) — DJI
+        // Pilot 2's own C2 setting on the M30, which the firmware does not carry out for
+        // another application.
+        com.dji.sdk.sample.tak.RcButtons.onC2 = { com.dji.sdk.sample.tak.GimbalYaw.centre() }
         // The right shoulder's shutter, through its MSDK key — see RcButtons.onShutter for why
         // the Android key cannot be used. Stays in stills afterwards (by design): the
         // media switch shows the mode and REC records from any mode.
@@ -580,6 +616,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
         TakBridgeHolder.onStillTaken = { showNotice("Photo saved to aircraft SD card") }
         com.dji.sdk.sample.tak.RcButtons.arm()
         toolbarBattery = findViewById(R.id.toolbarBattery)
+        toolbarBattery2 = findViewById(R.id.toolbarBattery2)
         toolbarGps = findViewById(R.id.toolbarGps)
         toolbarGpsIcon = findViewById(R.id.toolbarGpsIcon)
         toolbarTakDot = findViewById(R.id.toolbarTakDot)
@@ -1046,19 +1083,19 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
             // mirror. The slot is the source; the plain key is written as well so a restart
             // below reads the new value at once without waiting for a mirror.
             val slot = if (prefs.getInt(
-                    com.dji.sdk.sample.tak.VideoServersActivity.KEY_V_ACTIVE_SLOT, 1) == 2) 2 else 1
+                    com.dji.sdk.sample.tak.VideoServersPanel.KEY_V_ACTIVE_SLOT, 1) == 2) 2 else 1
             prefs.edit()
-                .putString(com.dji.sdk.sample.tak.VideoServersActivity.vKey(slot, "profile"),
+                .putString(com.dji.sdk.sample.tak.VideoServersPanel.vKey(slot, "profile"),
                     chosen.prefValue)
                 .putString("video_profile", chosen.prefValue)
                 .apply()
             AppLog.i(TAG, "video quality -> ${chosen.label}")
             if (com.dji.sdk.sample.tak.VideoStreamerHolder.isActive) {
                 com.dji.sdk.sample.tak.ScreenCaptureService.restart(applicationContext)
-                Toast.makeText(this, "Video quality: ${chosen.label} — restarting stream",
+                Toast.makeText(this, "Stream quality: ${chosen.label}. The stream starts again.",
                     Toast.LENGTH_SHORT).show()
             } else {
-                Toast.makeText(this, "Video quality: ${chosen.label}", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Stream quality: ${chosen.label}", Toast.LENGTH_SHORT).show()
             }
         }
 
@@ -1219,7 +1256,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
     }
 
     /** Reset Home Point (from the RTH menu): reset the aircraft's home point to the pilot's current position (the
-     *  phone's GPS — RC-N1 has no GPS of its own, so the phone standing in for "the
+     *  device's GPS — on a controller with no GPS of its own, the device standing in for "the
      *  controller's location" is the only sensible reading of that). Useful when the pilot
      *  has walked/driven somewhere else since the aircraft auto-set home at takeoff.
      *  Confirmed first — this changes where RTH sends the aircraft, so a stale/bad GPS fix
@@ -1311,7 +1348,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
      *  and starts recording — no confirmation needed, unlike RTH, since recording is easily
      *  reversible and not flight-safety-critical.
      *
-     *  The Mini 2 (and other recent aircraft) reject the legacy `setMode(RECORD_VIDEO)` with
+     *  Some recent aircraft reject the legacy `setMode(RECORD_VIDEO)` with
      *  "not supported by the current firmware version" — they use "flat camera mode" instead,
      *  so we switch via `setFlatMode(VIDEO_NORMAL)` when the camera reports it's supported,
      *  falling back to the legacy call for older aircraft. */
@@ -1362,8 +1399,8 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
         )
     }
 
-    /** Toggles the camera's digital zoom between 1x and 2x — the Mini 2 (and most MSDK
-     *  aircraft without a zoom lens) only support pure digital crop-zoom, not optical/hybrid,
+    /** Toggles the camera's digital zoom between 1x and 2x — most MSDK
+     *  aircraft without a zoom lens only support pure digital crop-zoom, not optical/hybrid,
      *  so 1x/2x is a simple, broadly-compatible pair rather than trying to expose the
      *  aircraft's full (model-dependent) zoom range. Affects the actual encoded video feed,
      *  so it changes both on-screen FPV and whatever's going out over the RTSP push. */
@@ -1523,7 +1560,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
         fpvFaaCeiling.visibility = View.VISIBLE
         when {
             // "AGL" is spelled out because the readout directly above this now shows MSL, and a
-            // bare "FAA 200 ft" next to a "413 ft MSL" invites reading the ceiling as an MSL
+            // bare "FAA 200 ft" next to a "1200 ft MSL" invites reading the ceiling as an MSL
             // figure. UASFM ceilings are always height above ground.
             ceiling != null -> {
                 fpvFaaCeiling.text = "FAA $ceiling ft AGL$approx"
@@ -1690,6 +1727,21 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
             Toast.makeText(this, "Aircraft not connected", Toast.LENGTH_SHORT).show()
             return
         }
+        // WHERE 1X IS THE WIDE CAMERA (M30) THE PILL IS THE WIDE / TELE TOGGLE, as DJI Pilot 2's
+        // lens button is (design decision). The tele comes back at the ratio it
+        // holds; C4 zooms it. Its camera refuses ratio 1.0, so 1X is only ever the wide camera.
+        if (wideIsOneX()) {
+            if (sourceSwitchPending || irOn) return
+            val toTele = wideLive
+            AppLog.i(TAG, "zoom pill: to the ${if (toTele) "tele" else "wide"} camera")
+            sourceSwitchPending = true
+            switchSourceThenFinish(
+                KeyTools.createKey(CameraKey.KeyCameraVideoStreamSource, MAIN_CAM),
+                if (toTele) CameraVideoStreamSourceType.ZOOM_CAMERA
+                else CameraVideoStreamSourceType.WIDE_CAMERA,
+                if (toTele) (parkedZoomRatio ?: zoomCamMin) else 1.0, 1.0)
+            return
+        }
         KeyManager.getInstance().setValue(
             KeyTools.createCameraKey(
                 CameraKey.KeyCameraZoomRatios, MAIN_CAM, CameraLensType.CAMERA_LENS_ZOOM),
@@ -1719,6 +1771,21 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
         // sat at its widest. The focal length is what actually sets the framing and it has never
         // disagreed with the picture. The ratio key is still followed for CHANGE EVENTS — it is
         // a fine trigger, just not a fine number.
+        if (wideIsOneX() && irOn) {
+            // THE M30 IN THERMAL: neither wide nor tele is on the screen, so the pill says so
+            // (design decision). It showed TELE or 1X before, whichever was drawn last.
+            zoomButton.setBackgroundResource(R.drawable.bg_zoom_pill)
+            zoomButton.text = "N/A"
+            return
+        }
+        if (wideIsOneX()) {
+            // THE M30: the pill names the camera, as DJI Pilot 2's lens button does (design
+            // decision). Lit on the tele.
+            zoomButton.setBackgroundResource(
+                if (wideLive) R.drawable.bg_zoom_pill else R.drawable.bg_pill_active)
+            zoomButton.text = if (wideLive) "WIDE" else "TELE"
+            return
+        }
         val shown = com.dji.sdk.sample.tak.CameraFov.displayRatio() ?: zoomRatio
         zoomButton.setBackgroundResource(
             if (shown > 1.05) R.drawable.bg_pill_active else R.drawable.bg_zoom_pill)
@@ -1742,7 +1809,8 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
                 override fun onSuccess(value: Double?) {
                     if (value == null || value <= 0) return
                     runOnUiThread {
-                        if (irOn || sourceSwitchPending) return@runOnUiThread
+                        // With the wide camera live, the zoom camera's ratio is not the picture.
+                        if (irOn || sourceSwitchPending || wideLive) return@runOnUiThread
                         val settled = kotlin.math.abs(value - zoomRatio) < 0.01
                         if (!settled) {
                             AppLog.i(TAG, "zoom adopted from the camera: $value " +
@@ -1750,7 +1818,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
                             zoomRatio = value
                             renderZoomPill()
                             TakBridgeHolder.setZoomFactor(value)
-                            com.dji.sdk.sample.tak.CameraFov.refresh(irOn, value)
+                            com.dji.sdk.sample.tak.CameraFov.refresh(irOn, value, wideLive)
                         }
                         // Keep asking while it is still moving; stop once two reads agree.
                         if (!settled) {
@@ -1769,13 +1837,121 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
 
     private fun onCameraZoomChanged(ratio: Double) {
         if (irOn || sourceSwitchPending) return
+        // THE M30's C4 DIAL (design decision): the firmware zooms the tele. With
+        // the wide camera on screen the tele moves off screen and stays there, as in DJI Pilot
+        // 2: only the zoom pill changes the camera. Its ratio is kept for the pill's switch.
+        // wideLive is true only on that aircraft: see liveWide.
+        if (wideLive) {
+            parkedZoomRatio = ratio
+            return
+        }
+        parkedZoomRatio = ratio
         if (kotlin.math.abs(ratio - zoomRatio) < 0.01) return
         zoomRatio = ratio
         renderZoomPill()
         fpvView.setDigitalCrop(1.0)
         TakBridgeHolder.setDigitalCrop(1.0)
         TakBridgeHolder.setZoomFactor(ratio)
-        com.dji.sdk.sample.tak.CameraFov.refresh(irOn, ratio)
+        com.dji.sdk.sample.tak.CameraFov.refresh(irOn, ratio, wideLive)
+    }
+
+    // ---- THE M30's ZOOM: THREE DIALS AND A WIDE / TELE PILL (design decision) ----
+    //
+    // Left dial tilt and right dial pan stay the firmware's, as in DJI Pilot 2. C4 zooms the
+    // tele: its reports (`KeyScrollWheel`, notches) reach the application, but the firmware does
+    // not zoom with C4 for any application other than DJI Pilot 2, so the zoom is done here.
+    //
+    // MEASURED BEFORE THIS DESIGN, and why the right dial does not zoom on the M30: the
+    // controller refuses to give the right wheel to zoom (button table), and the gimbal refuses
+    // yaw control off and any yaw speed below 1 — a right-dial zoom always panned a little.
+
+    private var resumed = false
+    private var dialZoomStarted = false
+    /** The tele's range, from the camera. Defaults are the M30's measured 2X-200X. */
+    private var zoomCamMin = 2.0
+    private var zoomCamMax = 200.0
+    /** The application's own tele target while C4 turns. */
+    private var dialTarget = 2.0
+    /** One zoom write in flight at a time; the next goes when it answers. */
+    private var dialWriting = false
+    /** When that write was sent. An answer that never comes must not stop C4 for the visit. */
+    private var dialWriteAtMs = 0L
+    /** The last target the camera ACCEPTED; 0 when the last write was refused. */
+    private var dialWritten = 0.0
+    private var lastC4Ms = 0L
+    /** The tele's last ratio, for the zoom pill's switch back to it; null until reported. */
+    private var parkedZoomRatio: Double? = null
+
+    /** Reads the tele's range. Once per visit, where 1X is the wide camera only. */
+    private fun startDialZoom() {
+        if (!wideIsOneX() || dialZoomStarted || !DjiSdkBridge.isProductConnected) return
+        dialZoomStarted = true
+        parkedZoomRatio = null
+        KeyManager.getInstance().getValue(
+            KeyTools.createCameraKey(
+                CameraKey.KeyCameraZoomRatiosRange, MAIN_CAM, CameraLensType.CAMERA_LENS_ZOOM),
+            object : CommonCallbacks.CompletionCallbackWithParam<ZoomRatiosRange> {
+                override fun onSuccess(value: ZoomRatiosRange?) {
+                    AppLog.i(TAG, "zoom camera range: $value")
+                    val gears = value?.gears?.filter { it > 1 }?.sorted().orEmpty()
+                    if (gears.isEmpty()) return
+                    runOnUiThread {
+                        zoomCamMin = gears.first().toDouble()
+                        zoomCamMax = gears.last().toDouble()
+                    }
+                }
+
+                override fun onFailure(error: IDJIError) {
+                    AppLog.w(TAG, "zoom camera range refused: ${describeError(error)} — " +
+                        "using 2X-200X")
+                }
+            })
+    }
+
+    /**
+     * C4 ZOOMS THE TELE. Only with the tele on screen; on the wide camera C4 does nothing, and
+     * the pill is the way to the tele. The target is the application's own, so notches that
+     * arrive during a write are not lost; a pause longer than a second re-reads it from the
+     * camera.
+     */
+    private fun onC4Zoom(notches: Int) {
+        if (!wideIsOneX() || irOn || wideLive || sourceSwitchPending) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastC4Ms > 1000) dialTarget = zoomRatio.coerceIn(zoomCamMin, zoomCamMax)
+        lastC4Ms = now
+        dialTarget = com.dji.sdk.sample.tak.DialZoom.nextTeleTarget(
+            dialTarget, notches, zoomCamMin, zoomCamMax)
+        pushDialTarget()
+    }
+
+    /** Sends [dialTarget] to the tele, unless a write or a camera switch is in flight. */
+    private fun pushDialTarget() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (dialWriting && now - dialWriteAtMs < DIAL_WRITE_LIMIT_MS) return
+        if (sourceSwitchPending) return
+        val target = dialTarget
+        if (Math.abs(target - dialWritten) < 0.01 * target) return
+        dialWriting = true
+        dialWriteAtMs = now
+        KeyManager.getInstance().setValue(
+            KeyTools.createCameraKey(
+                CameraKey.KeyCameraZoomRatios, MAIN_CAM, CameraLensType.CAMERA_LENS_ZOOM),
+            target,
+            object : CommonCallbacks.CompletionCallback {
+                override fun onSuccess() = runOnUiThread {
+                    dialWriting = false
+                    dialWritten = target
+                    // C4 moved on while this write was in flight: send the newer target.
+                    if (Math.abs(dialTarget - target) >= 0.01 * target) pushDialTarget()
+                }
+
+                override fun onFailure(error: IDJIError) {
+                    AppLog.w(TAG, "C4 zoom: ratio $target refused: ${describeError(error)}")
+                    // Nothing was accepted, so the same target must be sent again when C4
+                    // asks for it: a refused 12X made the next notch to 12X do nothing.
+                    runOnUiThread { dialWriting = false; dialWritten = 0.0 }
+                }
+            })
     }
 
     private fun switchSourceThenFinish(
@@ -1794,6 +1970,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
                     AppLog.i(TAG, "zoom: stream source read-back = $nowSource")
                     runOnUiThread {
                         teleLive = nowSource == CameraVideoStreamSourceType.ZOOM_CAMERA
+                        wideLive = liveWide(nowSource)
                         sourceSwitchPending = false
                         cameraStateSynced = true   // an entry migration counts as the adoption
                         // ⚠ THE COMMENT HERE USED TO CLAIM A READ-BACK THAT DID NOT EXIST. It
@@ -1812,7 +1989,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
                         fpvView.setDigitalCrop(crop)
                         TakBridgeHolder.setDigitalCrop(crop)
                         TakBridgeHolder.setZoomFactor(zoomRatio)
-                        com.dji.sdk.sample.tak.CameraFov.refresh(irOn, zoomRatio)
+                        com.dji.sdk.sample.tak.CameraFov.refresh(irOn, zoomRatio, wideLive)
                         adoptZoomRatioFromCamera()
                     }
                 }
@@ -1882,6 +2059,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
      * same geometric term; field-calibrated for both, see [CrosshairView]'s constants.
      */
     private fun updateGimbalPitch(hud: com.dji.sdk.sample.tak.DroneTakBridge.Hud?) {
+        fpvGimbalYaw.text = com.dji.sdk.sample.tak.GimbalYawText.label(hud?.gimbalYawRelDeg)
         val pitch = hud?.gimbalPitch
         // Whether a marker dropped RIGHT NOW would get CameraSlantPoint's terrain-corrected
         // solve — the same question CameraSlantPoint.compute itself asks (DTED coverage at the
@@ -2819,10 +2997,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
 
                         override fun onFailure(error: IDJIError) {
                             AppLog.i(REC_TAG, "shoot photo result: ${describeError(error)}")
-                            runOnUiThread {
-                                Toast.makeText(this@TAKPilot2GoFlightActivity,
-                                    "Photo failed: ${describeError(error)}", Toast.LENGTH_SHORT).show()
-                            }
+                            toastStorageReasonOr("Photo failed", error)
                             if (stayInStills) endPhotoSequence() else restoreVideoModeAfterPhoto()
                         }
                     },
@@ -2880,7 +3055,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
      *
      * `startShootPhoto`'s completion callback means "the shutter fired", NOT "the camera is
      * done". While the still is still being written the camera rejects a mode change outright.
-     * Field-observed on the Air 2: the restore ran 14ms after the shoot callback and
+     * Observed on another airframe: the restore ran 14ms after the shoot callback and
      * every call returned "Undefined Error", so the camera stayed in photo mode for the rest of
      * the flight with nothing on screen saying so — the live FPV is this screen's primary job, so
      * that is not a cosmetic failure.
@@ -2912,7 +3087,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
      */
     /**
      * BVLOS antenna aim: the controller's antennas
-     * are directional, and during authorized BVLOS work the pilot cannot see the aircraft to
+     * are directional, and when the aircraft is out of sight the pilot cannot see it to
      * face it. The bearing is CONTROLLER→AIRCRAFT from the pilot's own GPS fix — the home
      * point would be wrong the moment the pilot walks. No text fallback (design
      * decision): a bearing number without an on-screen compass gives the pilot
@@ -2929,6 +3104,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
             fix.latitude, fix.longitude, hud.lat, hud.lon)
         // Signed relative turn, -180..+180: which way and how far the pilot must rotate.
         fpvAntennaArc.setRelativeBearing(((bearing - facing + 540.0) % 360.0) - 180.0)
+        fpvAntennaArc.setCompassReliable(com.dji.sdk.sample.tak.ControllerCompass.reliable)
     }
 
     /**
@@ -2974,7 +3150,11 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
         // and the lens switches second. cameraStateSynced stays false until the migration
         // lands, so the HUD tick retries the whole adoption if any step is refused; the
         // pending flag keeps those retries from overlapping.
-        if (source == CameraVideoStreamSourceType.WIDE_CAMERA) {
+        //
+        // ⚠ ONLY WHERE THE ZOOM STREAM IS THE ONLY VISIBLE SOURCE. The M30's zoom camera
+        // refuses ratio 1.0 (measured), and this step then retried a camera write on
+        // every HUD tick. On that aircraft the wide camera IS 1X and is kept as it is.
+        if (source == CameraVideoStreamSourceType.WIDE_CAMERA && !wideIsOneX()) {
             if (sourceSwitchPending) return
             AppLog.i(TAG, "entry found the WIDE camera live — moving to the zoom camera at 1x")
             sourceSwitchPending = true
@@ -3006,8 +3186,9 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
         // exact at twenty samples.
         irOn = source == CameraVideoStreamSourceType.INFRARED_CAMERA
         teleLive = source == CameraVideoStreamSourceType.ZOOM_CAMERA
+        wideLive = liveWide(source)
         renderIrButtons()
-        com.dji.sdk.sample.tak.CameraFov.refresh(irOn, zoomRatio)
+        com.dji.sdk.sample.tak.CameraFov.refresh(irOn, zoomRatio, wideLive)
         AppLog.i(TAG, "camera state adopted from the aircraft: source=$source")
 
         if (source == CameraVideoStreamSourceType.ZOOM_CAMERA) {
@@ -3037,7 +3218,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
         } else if (!irOn) {
             // The wide camera IS the ladder's 1X rung.
             zoomRatio = ZoomLadder.MIN
-            zoomButton.text = ZoomLadder.label(ZoomLadder.MIN)
+            if (wideIsOneX()) renderZoomPill() else zoomButton.text = ZoomLadder.label(ZoomLadder.MIN)
             TakBridgeHolder.setZoomFactor(ZoomLadder.MIN)
         }
 
@@ -3153,9 +3334,14 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
      * and the camera agree again the moment IR goes off.
      */
     private fun onIrTapped() {
+        // This is also the guard for L3 and C1, which come here.
+        if (!hasThermal()) return
         // ZOOM_CAMERA, not WIDE: the zoom stream is the only visible-light source this app
         // uses — its 1x IS the wide framing. See onZoomTapped.
-        val target = if (irOn) CameraVideoStreamSourceType.ZOOM_CAMERA
+        // Where the wide camera is 1X (M30), leaving IR goes back to the wide camera.
+        val visible = if (wideIsOneX()) CameraVideoStreamSourceType.WIDE_CAMERA
+                      else CameraVideoStreamSourceType.ZOOM_CAMERA
+        val target = if (irOn) visible
                      else CameraVideoStreamSourceType.INFRARED_CAMERA
         val sourceKey = KeyTools.createKey(CameraKey.KeyCameraVideoStreamSource, MAIN_CAM)
         AppLog.i(TAG, "IR: switching stream source to $target")
@@ -3173,7 +3359,8 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
                         // THE READ-BACK DECIDES, not the request.
                         irOn = nowSource == CameraVideoStreamSourceType.INFRARED_CAMERA
                         teleLive = nowSource == CameraVideoStreamSourceType.ZOOM_CAMERA
-                        com.dji.sdk.sample.tak.CameraFov.refresh(irOn, zoomRatio)
+                        wideLive = liveWide(nowSource)
+                        com.dji.sdk.sample.tak.CameraFov.refresh(irOn, zoomRatio, wideLive)
                         if (!irOn) {
                             // Leaving IR lands on the zoom camera at whatever ratio it held;
                             // the follow listener and CameraFov pick it up from there.
@@ -3196,6 +3383,9 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
                 }
             })
     }
+
+    private fun hasThermal(): Boolean =
+        com.dji.sdk.sample.tak.aircraft.ActiveAircraft.profile.hasThermal
 
     /** White hot -> black hot -> ironbow, then round again. Only reachable while [irOn]. */
     private fun onIrPaletteTapped() {
@@ -3251,6 +3441,11 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
      * than invent a behaviour. Same idiom as the shutter dimming during a recording.
      */
     private fun renderIrButtons() {
+        // An aircraft without a thermal lens has no IR button. Read on each render, because
+        // the camera tells what it is some time after this screen opens.
+        irButton.visibility = if (hasThermal()) View.VISIBLE else View.GONE
+        // Where the pill names the camera (M30), it follows the thermal state too.
+        if (wideIsOneX()) renderZoomPill()
         irButton.setBackgroundResource(
             if (irOn) R.drawable.bg_pill_active else R.drawable.bg_zoom_pill)
         irButton.setTextColor(
@@ -3332,6 +3527,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
         val crit = FlightLimitsController.aircraftCriticalPct?.toFloat()
             ?: FlightLimitsController.savedCriticalBatteryPct(this).trim().toFloatOrNull() ?: 15f
         toolbarBattery.setBands(crit, warn)
+        toolbarBattery2.setBands(crit, warn)
     }
 
     /**
@@ -3500,8 +3696,8 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
     /**
      * Sends the message in [slot] and plays it, or stops it when it is the one going out.
      *
-     * ⚠ ALL THREE PILLS SHARE ONE CLAIM, because they are one control — pressing SHELTER while
-     * EVACUATE is uploading is the pilot changing their mind, not a second control being worked.
+     * ⚠ ALL THREE PILLS SHARE ONE CLAIM, because they are one control — pressing one message while
+     * another is uploading is the pilot changing their mind, not a second control being worked.
      * [SpeakerBroadcast] serialises the rest; a press while another is in flight is refused with
      * a reason rather than queued, because a queued broadcast is one nobody asked for by the
      * time it goes out.
@@ -3893,6 +4089,10 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
      * empty grey square with no explanation is worse than the map the pilot already had.
      */
     private fun toggleVisionAssist() {
+        if (!hasVisionAssist()) {
+            AppLog.i(TAG, "R3: no function on this aircraft (no vision assist)")
+            return
+        }
         if (!::visionAssistView.isInitialized) return
         val showingVision = visionAssistView.visibility == View.VISIBLE
         if (!showingVision && VisionAssist.available.isEmpty()) {
@@ -3909,8 +4109,15 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
         renderVisionAssistLabel()
     }
 
+    private fun hasVisionAssist(): Boolean =
+        com.dji.sdk.sample.tak.aircraft.ActiveAircraft.profile.hasVisionAssist
+
     private fun renderVisionAssistLabel() {
         if (!::visionAssistLabel.isInitialized) return
+        // An aircraft with no vision-assist picture (M30) has nothing to swap to: no label,
+        // and R3 does nothing. The corner is the map.
+        visionAssistLabel.visibility = if (hasVisionAssist()) View.VISIBLE else View.GONE
+        if (!hasVisionAssist()) return
         val showingVision = visionAssistView.visibility == View.VISIBLE
         // One word and an arrowhead, exactly like the L1/L2/L3 chips. The word names what is in
         // the corner right now; "R3" is gone because the arrow points at the button, which is
@@ -4074,13 +4281,42 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
 
                 override fun onFailure(error: IDJIError) {
                     AppLog.i(REC_TAG, "$op result: ${describeError(error)}")
-                    runOnUiThread {
+                    // The card explains a START that is refused. A stop that fails is not the
+                    // card's doing, and it keeps the camera's own words.
+                    if (keyInfo === CameraKey.KeyStartRecord) {
+                        toastStorageReasonOr(failurePrefix, error)
+                    } else runOnUiThread {
                         Toast.makeText(this@TAKPilot2GoFlightActivity,
                             "$failurePrefix: ${describeError(error)}", Toast.LENGTH_SHORT).show()
                     }
                 }
             },
         )
+    }
+
+    /**
+     * Says why a recording or a photo did not start. The camera refuses with NO reason when
+     * the card is the cause (M30 with no card: "refused (no reason given)"), so
+     * the card is read again and its state is the reason when it explains the refusal;
+     * otherwise the camera's own words stand. See StorageRefusalPolicy.
+     *
+     * One read, on a refusal only. The message is not allowed to depend on that read coming
+     * back: after [STORAGE_REASON_WAIT_MS] the camera's words are shown without it. Only a
+     * card state the camera answered AFTER the refusal is named: an older one is not proof.
+     */
+    private fun toastStorageReasonOr(failurePrefix: String, error: IDJIError?) {
+        val askedAt = android.os.SystemClock.elapsedRealtime()
+        val shown = java.util.concurrent.atomic.AtomicBoolean(false)
+        val show = Runnable {
+            if (shown.compareAndSet(false, true)) {
+                val reason = AircraftStorage.refusalReason(notBeforeMs = askedAt)
+                if (reason != null) AppLog.i(REC_TAG, "$failurePrefix: the card is the reason: $reason")
+                Toast.makeText(this, "$failurePrefix: ${reason ?: describeError(error)}",
+                    Toast.LENGTH_SHORT).show()
+            }
+        }
+        AircraftStorage.refresh { runOnUiThread(show) }
+        handler.postDelayed(show, STORAGE_REASON_WAIT_MS)
     }
 
     /** Aircraft marker icon: a cyan heading arrow (rasterized from the vector), sized for the
@@ -4161,9 +4397,8 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
             ?.let { "RTH ${Units.feet(it.toDouble())}" } ?: "RTH --"
         // AMBER WHILE UNKNOWN. This line once printed "RTH --" in the
         // ordinary white of every other readout, so "the aircraft confirmed this height" and
-        // "the aircraft never answered" looked identical. That is the readout behind an
-        // incident in which a pilot flew two sorties believing an RTH altitude the aircraft
-        // did not hold.
+        // "the aircraft never answered" looked identical. That is how an
+        // unknown value once looked like a confirmed one.
         fpvRthAltitude.setTextColor(
             ContextCompat.getColor(
                 applicationContext,
@@ -4192,7 +4427,11 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
             )
         )
 
-        toolbarBattery.setPercent(hud?.batteryPct)
+        // Two batteries (M30): one gauge each, left then right. One battery: as before.
+        val twoBatteries = com.dji.sdk.sample.tak.aircraft.ActiveAircraft.profile.batteryCount >= 2
+        toolbarBattery.setPercent(if (twoBatteries) hud?.battery1Pct else hud?.batteryPct)
+        toolbarBattery2.visibility = if (twoBatteries) View.VISIBLE else View.GONE
+        if (twoBatteries) toolbarBattery2.setPercent(hud?.battery2Pct)
         // Re-asked every tick, not just at entry: the bands pick up the aircraft's read-back
         // the moment it lands (a connect can finish after this screen opens), and setBands
         // no-ops when nothing moved. See refreshBatteryBands for why the values are the
@@ -4338,7 +4577,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
             //
             // They once shared a line here, to save column height. The saving was
             // real and the cost was worse: at this column width the pair does not fit, and the
-            // wrap falls between a number and its unit — "988 ft" on one line and "MSL" on the
+            // wrap falls between a number and its unit — "1200 ft" on one line and "MSL" on the
             // next, which reads as a different quantity at a glance. Two lines cannot wrap that
             // way, and stay correct at five-digit altitudes where a wider column would break.
             // Height comes from the budget noted above.
@@ -4450,7 +4689,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
         }
         // Same fallback as TakConnectActivity and TakDropMarkers, which read this identical
         // key — a different default here meant a pilot who went straight to the flight screen
-        // without visiting TAK Setup first saw "TAKPilot2 Go-Mini2" in the HUD until they
+        // without visiting TAK Setup first saw a different default callsign in the HUD until they
         // manually typed "sUAS" into that other screen, even though "sUAS" was always the
         // documented first-launch default.
         currentCallsign = prefs.getString("callsign", "sUAS") ?: "sUAS"
@@ -4485,6 +4724,9 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
         // The app FOLLOWS the camera instead: pill, crop and FOV track whatever ratio the
         // dial (or anything else) puts the camera at. See CameraZoomFollow.
         com.dji.sdk.sample.tak.CameraZoomFollow.arm { ratio -> onCameraZoomChanged(ratio) }
+        // On the M30 the firmware gives the right dial to gimbal yaw, not zoom: see startDialZoom.
+        resumed = true
+        startDialZoom()
         mapView.onResume()
         handler.post(refresh)
     }
@@ -4495,6 +4737,8 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
         AppLog.v(TAG, "onPause")
         com.dji.sdk.sample.tak.ControllerCompass.stop()
         com.dji.sdk.sample.tak.CameraZoomFollow.disarm()
+        resumed = false
+        dialZoomStarted = false
         handler.removeCallbacks(refresh)
         handler.removeCallbacks(hideNotice)
         mapView.onPause()
@@ -4523,6 +4767,9 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         com.dji.sdk.sample.tak.RcButtons.onC1 = null
+        com.dji.sdk.sample.tak.aircraft.ActiveAircraft.onChanged = null
+        com.dji.sdk.sample.tak.RcButtons.onC4Dial = null
+        com.dji.sdk.sample.tak.RcButtons.onC2 = null
         com.dji.sdk.sample.tak.RcButtons.onShutter = null
         TakBridgeHolder.onStillTaken = null
         com.dji.sdk.sample.tak.RcButtons.disarm()
@@ -4576,7 +4823,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
      * of a sortie.
      *
      * THE SERVER HOLDS THE STATE. This screen reads it, writes to it and follows it. It is not
-     * the control — an administrator can change the same thing from TAK Portal, and the rows
+     * the control — an administrator can change the same thing from the server's admin tools, and the rows
      * follow that within about a second because of the t-x-g-c listener below.
      *
      * LOCKED BY THE TAK CONFIGURATION LOCK. When the lock is on, the rows show the channels and
@@ -4911,6 +5158,11 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
         private val MAIN_CAM = ComponentIndexType.LEFT_OR_MAIN
         /** The REC-from-any-mode wait. Another airframe's figures until the M4TD is measured. */
         private const val MODE_POLL_MS = 250L
+        /** How long a refused REC or photo waits for the card to be read again before it
+         *  shows the camera's own words. */
+        private const val STORAGE_REASON_WAIT_MS = 1500L
+        /** A C4 zoom write with no answer after this long no longer holds the next one back. */
+        private const val DIAL_WRITE_LIMIT_MS = 2000L
         private const val MODE_POLL_LIMIT_MS = 6_000L
         private const val MODE_READY_SETTLE_MS = 1_200L
 
@@ -4936,7 +5188,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
          *  problem and need this most. Same reasoning as the bridge's readiness tag. */
         private const val RESOURCE_TAG = "TP2Resources"
         /** Post-still VIDEO-mode restore: poll interval and total attempts (~3.6s of patience).
-         *  Comfortably longer than the Air 2 takes to write a still, while still giving up in
+         *  Comfortably longer than an airframe takes to write a still, while still giving up in
          *  time to warn the pilot rather than retrying silently forever. */
         private const val PHOTO_RESTORE_RETRY_MS = 300L
         private const val PHOTO_RESTORE_MAX_ATTEMPTS = 12
@@ -4987,7 +5239,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
         private const val KEY_MAP_WIDE = "flight_map_wide"
 
         // Where the mini-map centers before the drone has a GPS fix. A neutral default,
-        // chosen deliberately so the first view isn't a pilot's home area or a public-safety
+        // chosen deliberately so the first view isn't a pilot's home area or any real
         // facility; the map pans to the aircraft once a fix arrives.
         private val DEFAULT_CENTER = LatLng(45.0000, -100.0000)
     }

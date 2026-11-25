@@ -61,6 +61,7 @@ class TAKPilot2GoHomeActivity : AppCompatActivity() {
     private lateinit var batteryLevels: TextView
     private lateinit var storage: TextView
     private lateinit var avoidance: TextView
+    private lateinit var geoUnlock: TextView
     private lateinit var signalLoss: TextView
     private lateinit var stickMode: TextView
     private lateinit var controlResponse: TextView
@@ -108,6 +109,7 @@ class TAKPilot2GoHomeActivity : AppCompatActivity() {
         batteryLevels = findViewById(R.id.homeBatteryLevels)
         storage = findViewById(R.id.homeStorage)
         avoidance = findViewById(R.id.homeAvoidance)
+        geoUnlock = findViewById(R.id.homeGeoUnlock)
         signalLoss = findViewById(R.id.homeSignalLoss)
         stickMode = findViewById(R.id.homeStickMode)
         controlResponse = findViewById(R.id.homeControlResponse)
@@ -206,6 +208,16 @@ class TAKPilot2GoHomeActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         AppLog.v(TAG, "onResume")
+        // A yaw setting left behind by a test build goes back here too: the restore at connect
+        // can come before the gimbal answers (refused on the M30). See GimbalYaw.
+        if (DjiSdkBridge.isProductConnected) {
+            // Reads only, and only when requested by hand over USB. See AircraftSurvey.
+            com.dji.sdk.sample.tak.AircraftSurvey.runIfRequested(this)
+            com.dji.sdk.sample.tak.GimbalYaw.restoreLeftOver(this)
+        }
+        // A refused read of the GEO unlock certificates is tried again each time this screen
+        // comes back. Nothing called this before, and one refusal left the line at "—".
+        com.dji.sdk.sample.tak.GeoUnlock.retry()
         // ⚠ ON RESUME, NOT ONLY ON CREATE. This screen is singleTask, and the foreground
         // service keeps the process alive across a swipe-away — so onCreate's one-shot
         // attempt can be the only one a pilot ever gets, even when they think they have
@@ -256,7 +268,14 @@ class TAKPilot2GoHomeActivity : AppCompatActivity() {
                 KeyManager.getInstance().getValue(KeyTools.createKey(ProductKey.KeyProductType))
             }.getOrNull()
         } else null
-        aircraft.text = productType?.toString() ?: "Not connected"
+        // An aircraft type with no profile is stated as such, with what it called itself.
+        aircraft.text = when {
+            productType == null -> "Not connected"
+            com.dji.sdk.sample.tak.aircraft.AircraftProfiles.choose(productType.name, null).match ==
+                com.dji.sdk.sample.tak.aircraft.AircraftProfiles.Match.UNKNOWN ->
+                "Unknown aircraft ($productType)"
+            else -> productType.toString()
+        }
         sdk.text = "MSDK 5.18"
 
         // Battery levels, straight from the AIRCRAFT — never the saved preference. If Apply
@@ -544,6 +563,19 @@ class TAKPilot2GoHomeActivity : AppCompatActivity() {
         val unknown = ContextCompat.getColor(applicationContext, R.color.tp_state_unknown)
         val info = ContextCompat.getColor(applicationContext, R.color.tp_text_secondary)
 
+        // The aircraft's GEO unlock certificate. Read once per connect (reads only), not
+        // part of the "reading aircraft" hold: a refused read must not hold the card.
+        if (connected) com.dji.sdk.sample.tak.GeoUnlock.readIfNeeded { runOnUiThread { renderReadiness() } }
+        val unlock = com.dji.sdk.sample.tak.GeoUnlock.summary()
+        geoUnlock.text = if (connected) unlock.text else ""
+        geoUnlock.setTextColor(ContextCompat.getColor(applicationContext, when (unlock.state) {
+            com.dji.sdk.sample.tak.GeoUnlockState.ON -> R.color.tp_state_go
+            com.dji.sdk.sample.tak.GeoUnlockState.OFF,
+            com.dji.sdk.sample.tak.GeoUnlockState.EXPIRED -> R.color.tp_state_danger
+            com.dji.sdk.sample.tak.GeoUnlockState.NONE -> R.color.tp_text_secondary
+            com.dji.sdk.sample.tak.GeoUnlockState.UNREAD -> R.color.tp_state_unknown
+        }))
+
         // The COMPOSITE, not one switch: downward sensing, vision positioning and the master
         // all have to be on before this aircraft protects a descent. See DjiObstacleState.
         val avoid = DjiObstacleState.cushionedLanding
@@ -586,8 +618,8 @@ class TAKPilot2GoHomeActivity : AppCompatActivity() {
         val mode = ControlResponse.Mode.values().firstOrNull { it.pitchSpeed == pitch }
         controlResponse.text = when {
             !connected -> ""
-            mode != null -> "CONTROL RESPONSE: " + mode.label.uppercase()
-            else -> "CONTROL RESPONSE: \u2014"
+            mode != null -> "CAMERA TILT SPEED: " + mode.label.uppercase()
+            else -> "CAMERA TILT SPEED: \u2014"
         }
         controlResponse.setTextColor(if (mode == null) unknown else info)
 

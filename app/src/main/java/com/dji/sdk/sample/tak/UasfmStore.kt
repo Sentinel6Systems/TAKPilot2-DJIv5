@@ -21,7 +21,7 @@ import kotlin.math.min
  * **Source.** The FAA's live ArcGIS feature service, queried as Esri JSON with
  * `returnGeometry=false` — we only need each cell's CEILING plus its centre LATITUDE/LONGITUDE,
  * because the cells sit on a fixed 1/120° grid (see [UasfmIndex]). Dropping geometry is what
- * takes a statewide pull from tens of MB of polygon rings down to a couple of MB of attributes.
+ * takes a pull for a large area from tens of MB of polygon rings down to a couple of MB of attributes.
  *
  * **This is advisory data.** UASFM shows the altitudes at which the FAA is *likely* to approve a
  * Part 107 authorization without extra analysis. It is not an authorization, it is not updated in
@@ -39,16 +39,16 @@ object UasfmStore {
      * **Do not "upgrade" this to one of the suffixed layers beside it.** That server hosts several
      * UASFM layers and the names are actively misleading:
      *
-     * | Layer | Ceiling at the test cell | MAP_EFF |
+     * | Layer | Ceiling in one checked cell | MAP_EFF |
      * |---|---|---|
-     * | `FAA_UAS_FacilityMap_Data` (this one) | 200 | current |
-     * | `FAA_UAS_FacilityMap_Data_Primary` | 0 | 1/26/2023 |
-     * | `FAA_UAS_FacilityMap_Data_V5` | 0 | 10/6/2022 |
+     * | `FAA_UAS_FacilityMap_Data` (this one) | a non-zero ceiling | current |
+     * | `FAA_UAS_FacilityMap_Data_Primary` | 0 | years old |
+     * | `FAA_UAS_FacilityMap_Data_V5` | 0 | years old |
      *
      * `_V5` reads like "version 5, therefore newest" — it is not; it sits alongside `_V5_Dev`
      * and `_V5_AppTest` and is a stale snapshot. This app shipped against `_V5` and reported
-     * a **0 ft ceiling in a real 200 ft grid** at the test site, from data years out of date.
-     * Caught by a pilot standing in the cell, cross-checked against the FAA's own
+     * a **0 ft ceiling in a grid that has a non-zero ceiling**, from data years out of date.
+     * Caught by a spot check, cross-checked against the FAA's own
      * "Visualize it" viewer, which agrees with this layer.
      *
      * **`MAP_EFF` is the tell.** If a spot check ever returns an effective date that isn't

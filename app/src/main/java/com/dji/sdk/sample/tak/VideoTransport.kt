@@ -3,7 +3,7 @@ package com.dji.sdk.sample.tak
 /**
  * How the encoded video LEAVES THE CONTROLLER. It is a pilot choice because the correct answer
  * is a property of the network, and the pilot is the only person who knows which network this
- * callout is on.
+ * operation is on.
  *
  * ## The two legs are chosen separately
  *
@@ -112,9 +112,9 @@ enum class VideoTransport(val label: String, val scheme: String, val defaultPort
          * constant moves only the controllers where the pref was never written. Clearing it
          * is a Debug-screen edit, not an upgrade.
          *
-         * ## Why not 250 — the ground test that set the scale (MediaMTX v1.20.0)
+         * ## Why not 250 — the ground test that set the scale (MediaMTX)
          *
-         * Over laptop → Wi-Fi → cellular router → LTE → VPN → server, RTT 116 ms, with 250 ms
+         * Over a cellular path, RTT about 120 ms, with 250 ms
          * negotiated, the server counted:
          *
          * ```

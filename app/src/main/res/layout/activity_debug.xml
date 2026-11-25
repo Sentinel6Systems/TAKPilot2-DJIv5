@@ -133,8 +133,8 @@
                  decision, and it is set once by whoever knows the RTT to the server.
 
                  It is on a screen at all, rather than a constant, because 500 ms is a starting
-                 point from ONE ground test. Field experience must be actionable without
-                 pushing a build to aircraft that are flying.
+                 point. Field experience must be actionable without
+                 a new build.
 
                  It used to sit INSIDE the "Logging enabled" row's horizontal LinearLayout —
                  an unclosed tag. It is its own block now. -->

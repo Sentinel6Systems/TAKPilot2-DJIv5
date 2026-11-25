@@ -87,7 +87,7 @@ interface UasfmDao {
     fun replaceAll(cells: List<UasfmCellEntity>, meta: UasfmMetaEntity) {
         deleteAllCells()
         // Chunked because SQLite caps host parameters per statement (999 on older Android
-        // versions) and a statewide download is tens of thousands of rows.
+        // versions) and a download for a large area is tens of thousands of rows.
         cells.chunked(500).forEach { insertCells(it) }
         setMeta(meta)
     }
@@ -102,7 +102,7 @@ interface UasfmDao {
 /**
  * **Version 2: bumped deliberately to WIPE existing data, not because the schema changed.**
  * v1 was populated from the stale `FAA_UAS_FacilityMap_Data_V5` layer and contained
- * ceilings years out of date — it reported 0 ft in a real 200 ft grid. With
+ * ceilings years out of date — it reported 0 ft in a grid that has a non-zero ceiling. With
  * `fallbackToDestructiveMigration()` this bump drops those rows, so the app falls back to
  * showing "no FAA data downloaded" and the pilot re-downloads from the corrected source.
  *

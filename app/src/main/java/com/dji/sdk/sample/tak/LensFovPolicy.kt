@@ -55,3 +55,47 @@ internal fun hFovFromDiagonal(dDeg: Double, aspect: Double): Double {
     val f = aspect / Math.sqrt(aspect * aspect + 1.0)
     return 2.0 * Math.toDegrees(Math.atan(Math.tan(Math.toRadians(dDeg / 2.0)) * f))
 }
+
+/**
+ * The shape (width / height) of the PICTURE the lens made, which is not always the shape of
+ * the stream. The M30T sends its 5:4 thermal picture in the middle of a 16:9 stream, with
+ * black bars at the sides: there the lens covers [thermalPictureAspect], and a field of view
+ * spread across the whole stream is about 39 % too narrow per pixel (measured in flight).
+ *
+ * The stream shape is the answer for a visible lens, for an aircraft whose profile gives no
+ * thermal shape, and for a thermal stream that is not wider than its picture (Matrice 4:
+ * the stream is the picture). Pure, pinned by LensFovPolicyTest.
+ */
+internal fun activePictureAspect(
+    streamAspect: Double,
+    lens: CameraLens,
+    thermalPictureAspect: Double?,
+): Double =
+    if (lens == CameraLens.IR && thermalPictureAspect != null &&
+        streamAspect > thermalPictureAspect * 1.01) thermalPictureAspect
+    else streamAspect
+
+/**
+ * The field of view of a picture whose true focal length is [focalFactor] times the one the
+ * field [deg] was calculated from: `tan(true/2) = tan(deg/2) / focalFactor`. The same identity
+ * as a zoom or a crop. A factor that is not a positive number changes nothing.
+ */
+internal fun fovForFocalFactor(deg: Double, focalFactor: Double): Double {
+    if (!deg.isFinite() || !focalFactor.isFinite() || focalFactor <= 0.0) return deg
+    return 2.0 * Math.toDegrees(Math.atan(Math.tan(Math.toRadians(deg / 2.0)) / focalFactor))
+}
+
+/** The focal factor of the lens that is live. Pure, pinned by LensFovPolicyTest. */
+internal fun lensFocalFactor(lens: CameraLens, visible: Double, thermal: Double): Double =
+    if (lens == CameraLens.IR) thermal else visible
+
+/**
+ * How far the live lens points from the gimbal's reported direction, degrees (yaw, pitch).
+ * Zero for a visible lens: the gimbal figure is the visible lenses' direction.
+ */
+internal fun lensPointingOffset(
+    lens: CameraLens,
+    thermalYawDeg: Double,
+    thermalPitchDeg: Double,
+): Pair<Double, Double> =
+    if (lens == CameraLens.IR) Pair(thermalYawDeg, thermalPitchDeg) else Pair(0.0, 0.0)

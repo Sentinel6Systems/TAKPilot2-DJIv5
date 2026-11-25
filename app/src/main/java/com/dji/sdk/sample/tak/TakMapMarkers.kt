@@ -78,7 +78,7 @@ object TakMapMarkers {
      *
      * A marker anyone still cares about is being re-broadcast, so it never ages out; only genuinely
      * abandoned ones drop. The bound exists because unbounded contact retention has OOM-killed
-     * a TAK client in the air. The eviction is this age limit plus [MAX_SAVED_MARKERS], enforced
+     * a TAK client. The eviction is this age limit plus [MAX_SAVED_MARKERS], enforced
      * in [evictOldMarkers].
      */
     private const val MARKER_RETENTION_MS = 72L * 60 * 60 * 1000
@@ -363,7 +363,7 @@ object TakMapMarkers {
      *
      * Gating on `milMarkerRes(type) != null` — the 2525 frame lookup — is the wrong question
      * twice over. It accepts anything the app can draw a frame for, which in practice meant
-     * ADS-B ground vehicles and CloudTAK's own users: 152 of 155 stored entries were immortal,
+     * ADS-B ground vehicles and CloudTAK's own users: almost all stored entries were immortal,
      * including every user who had ever connected. And it REJECTS `b-m-p-*` map points from
      * ATAK/iTAK, which have no 2525 frame — those were drawn but never saved, and vanished on
      * restart. CotParser.isPersistentType is the single decision.

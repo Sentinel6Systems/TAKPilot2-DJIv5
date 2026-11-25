@@ -1,6 +1,5 @@
 package com.dji.sdk.sample.tak
 
-import android.os.Bundle
 import android.view.View
 import android.widget.Button
 import android.widget.EditText
@@ -16,13 +15,14 @@ import com.taklite.util.AppLog
 import java.util.UUID
 
 /**
- * The TAK server connection — BOTH ACCOUNTS — moved off Pre-Flight.
+ * The TAK server connection — BOTH ACCOUNTS — in the TAK group of Pre-Flight.
  *
- * Same move, and the same reasoning, that [VideoServersActivity] made for the video settings.
- * Pre-Flight keeps what a pilot READS before a flight: which user this aircraft is
- * signed in as, and which channels it reaches. Everything that CONFIGURES the connection — two
- * enrollments, six fields, two channel lists and the lock — is entered once and then locked, and
- * a column of it on the main screen buried the things that actually change.
+ * ⚠ THIS WAS A SCREEN OF ITS OWN (`TakServerActivity`), behind a
+ * "Configure TAK Server" button, because a column of it on the one long Pre-Flight page
+ * buried the things that change. Pre-Flight now has a left rail and shows one group at a time,
+ * so the configuration is on the TAK page again, below the generated summary.
+ * This class is not an Activity: [TakConnectActivity] owns the views, calls
+ * [bind] one time, and passes on its resume and pause.
  *
  * ## The two accounts
  *
@@ -33,29 +33,42 @@ import java.util.UUID
  *
  * They share the host and both ports: one controller, two certificates.
  *
- * ## What this screen does NOT own
+ * ## What this panel does NOT own
  *
  *  - **The split policy.** `TakManager.videoFor` decides which connection carries the video
- *    url. This screen only decides whether a second connection exists at all.
+ *    url. This panel only decides whether a second connection exists at all.
  *  - **The channel state.** The server holds it. Both lists are mirrors that follow it, and a
  *    tick is a request, not a local truth — the list is read again after every write.
  *
- * ⚠ **THE LOCK CAME WITH IT.** The video screen left its lock on Pre-Flight because that screen
- * kept an active-server toggle for it to guard. Nothing of the TAK configuration stayed behind,
- * so the lock moved here, and Pre-Flight's TAK section has no control for a lock to protect.
+ * ⚠ **THE TAK LOCK IS IN THIS PANEL**, beside the server host, and [bind] sets it up last.
+ *
+ * @param onChanged called when the connection or the channels change. The host paints its
+ *   generated summaries again.
+ * @param onVideoIdsChanged called when a new callsign changed a video Broadcast ID. The video
+ *   cards are on the same screen and must show the new value.
  */
-class TakServerActivity : AppCompatActivity() {
+class TakServerPanel(
+    private val activity: AppCompatActivity,
+    private val onChanged: () -> Unit = {},
+    private val onVideoIdsChanged: () -> Unit = {},
+) {
+
+    // The code below was written inside an Activity. These names keep it unchanged.
+    private val applicationContext: android.content.Context get() = activity.applicationContext
+    private val filesDir: java.io.File get() = activity.filesDir
+    private val MODE_PRIVATE = android.content.Context.MODE_PRIVATE
+    private fun getSharedPreferences(name: String, mode: Int) =
+        activity.getSharedPreferences(name, mode)
+    private fun <T : View?> findViewById(id: Int): T = activity.findViewById<T>(id)
+    /** A late answer from the network must not touch the views of a screen that is gone. */
+    private fun runOnUiThread(block: () -> Unit) =
+        activity.runOnUiThread { if (!activity.isDestroyed) block() }
 
     private lateinit var status: TextView
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        setContentView(R.layout.activity_tak_server)
-        supportActionBar?.apply {
-            setDisplayHomeAsUpEnabled(true)
-            setHomeAsUpIndicator(R.drawable.ic_menu)
-        }
-        AppLog.v(TAG, "onCreate")
+    /** Wires the panel. Call ONE time, after the layout is set and before the host's locks. */
+    fun bind() {
+        AppLog.v(TAG, "bind")
 
         val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
 
@@ -83,6 +96,12 @@ class TakServerActivity : AppCompatActivity() {
         cotPort.setText(prefs.getInt(KEY_COT_PORT, 8089).toString())
         username.setText(prefs.getString(KEY_USERNAME, ""))
         callsign.setText(prefs.getString(KEY_CALLSIGN, "sUAS"))
+        // Letters, digits, - and _ only: the video Broadcast ID takes the
+        // callsign by default, and a space there breaks a stream. See SafeName.
+        SafeNameField.attach(callsign)
+        // An eye in each password field, so a pilot can check what was typed (PasswordEye).
+        PasswordEye.attach(password)
+        PasswordEye.attach(findViewById(R.id.takVideoPassword))
 
         // Camera look-point toggle (applies live to the running bridge + persists).
         val cameraPoint = findViewById<android.widget.CheckBox>(R.id.takCameraPoint)
@@ -97,8 +116,8 @@ class TakServerActivity : AppCompatActivity() {
         // <dest group> goes on any message — that attribute is what once made the server drop
         // every marker.
         refreshChannels()
-        // The server pushes t-x-g-c when the channels change, from this controller or from an
-        // administrator in TAK Portal. Listening beats a timer: the screen follows in about a
+        // The server pushes t-x-g-c when the channels change, from this controller or from a
+        // server administrator. Listening beats a timer: the screen follows in about a
         // second, and it asks the server nothing while nothing changes.
         TakManager.getInstance().addGroupChangeListener(groupChangeListener)
         // AND read them again when TAK connects. The refresh above needs a connection, so a
@@ -118,13 +137,19 @@ class TakServerActivity : AppCompatActivity() {
                 // Track it, so connectionListener can correct this line if the link later drops
                 // while the pilot is sitting on this screen.
                 trackedCallsign = callsign.text.toString().trim().ifEmpty { "sUAS" }
-                setStatus("Connected. Drone PLI streaming.", ContextCompat.getColor(applicationContext, R.color.tp_state_go))
+                setStatus("Connected. The aircraft position is sent to TAK.", ContextCompat.getColor(applicationContext, R.color.tp_state_go))
             }
             prefs.getBoolean(KEY_LOGGED_OUT, false) ->
-                setStatus("Logged out. Enter host, username and password to sign in.", ContextCompat.getColor(applicationContext, R.color.tp_text_secondary))
+                setStatus("Logged out. Type the host, the username and the password to sign in.", ContextCompat.getColor(applicationContext, R.color.tp_text_secondary))
             hasSavedCerts(prefs) -> {
-                setStatus("Reconnecting with saved enrollment …", ContextCompat.getColor(applicationContext, R.color.tp_text_secondary))
-                reconnectFromSaved(prefs, callsign.text.toString().trim().ifEmpty { "sUAS" })
+                // ⚠ NO DIAL FROM HERE ANY MORE. As a screen of its own this code
+                // dialled when it opened. It is now part of Pre-Flight, whose onResume calls
+                // TakAutoConnect.retryIfDown at the same moment, and TakManager.connect() is
+                // not reentrant: two dials at once can leave a second socket thread that
+                // publishes for the same uid. One dial, from the host. This line only says so,
+                // and connectionListener paints the result.
+                trackedCallsign = callsign.text.toString().trim().ifEmpty { "sUAS" }
+                setStatus("Connecting again with the saved enrollment…", ContextCompat.getColor(applicationContext, R.color.tp_text_secondary))
             }
             else -> setStatus("Not connected.", ContextCompat.getColor(applicationContext, R.color.tp_text_secondary))
         }
@@ -145,14 +170,28 @@ class TakServerActivity : AppCompatActivity() {
             val u = username.text.toString().trim()
             val p = password.text.toString()
             val cs = callsign.text.toString().trim().ifEmpty { "sUAS" }
+            if (!SafeName.isValid(cs)) {
+                setStatus("The callsign takes letters, digits, - and _ only. " +
+                    "Not allowed: ${SafeName.badChars(cs)}.",
+                    ContextCompat.getColor(applicationContext, R.color.tp_state_danger))
+                setConnectBusy(false)
+                return@setOnClickListener
+            }
             val ep = enrollPort.text.toString().trim().toIntOrNull() ?: 8446
             val cp = cotPort.text.toString().trim().toIntOrNull() ?: 8089
 
             if (TakManager.getInstance().isConnected) {
-                setStatus("Already connected.", ContextCompat.getColor(applicationContext, R.color.tp_state_go))
+                val savedCallsign = prefs.getString(KEY_CALLSIGN, "sUAS") ?: "sUAS"
+                if (cs == savedCallsign) {
+                    setStatus("Already connected.", ContextCompat.getColor(applicationContext, R.color.tp_state_go))
+                    setConnectBusy(false)
+                    return@setOnClickListener
+                }
+                changeCallsignWhileConnected(prefs, savedCallsign, cs)
                 setConnectBusy(false)
                 return@setOnClickListener
             }
+            val prefsCallsignBefore = prefs.getString(KEY_CALLSIGN, null)
             prefs.edit()
                 .putString(KEY_HOST, h.ifEmpty { prefs.getString(KEY_HOST, "") })
                 .putInt(KEY_ENROLL_PORT, ep)
@@ -160,6 +199,7 @@ class TakServerActivity : AppCompatActivity() {
                 .putString(KEY_USERNAME, u.ifEmpty { prefs.getString(KEY_USERNAME, "") })
                 .putString(KEY_CALLSIGN, cs)
                 .apply()
+            followCallsignInVideo(prefs, oldCallsign = prefsCallsignBefore, newCallsign = cs)
 
             // If we already enrolled before, reconnect with saved certs — no password needed.
             if (hasSavedCerts(prefs) && p.isEmpty()) {
@@ -167,7 +207,7 @@ class TakServerActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
             if (h.isEmpty() || u.isEmpty() || p.isEmpty()) {
-                setStatus("Host, username and password are required for first enrollment.",
+                setStatus("The first enrollment needs the host, the username and the password.",
                     ContextCompat.getColor(applicationContext, R.color.tp_state_danger))
                 setConnectBusy(false)
                 return@setOnClickListener
@@ -196,7 +236,7 @@ class TakServerActivity : AppCompatActivity() {
             runCatching { findViewById<EditText>(R.id.takVideoPassword).setText("") }
             runCatching { findViewById<android.widget.LinearLayout>(R.id.takVideoChannelsList).removeAllViews() }
             setVideoChannelStatus("", ContextCompat.getColor(applicationContext, R.color.tp_text_secondary))
-            setStatus("Logged out. Enter host, username and password to sign in as another user.",
+            setStatus("Logged out. Type the host, the username and the password to sign in as a different user.",
                 ContextCompat.getColor(applicationContext, R.color.tp_text_secondary))
         }
 
@@ -206,21 +246,61 @@ class TakServerActivity : AppCompatActivity() {
         setupTakLock()
     }
 
-    override fun onResume() {
-        super.onResume()
+    fun onResume() {
         TakManager.getInstance().addListener(connectionListener)
         TakManager.getInstance().addGroupChangeListener(groupChangeListener)
     }
 
-    override fun onPause() {
-        super.onPause()
+    fun onPause() {
         TakManager.getInstance().removeListener(connectionListener)
         TakManager.getInstance().removeGroupChangeListener(groupChangeListener)
     }
 
-    override fun onSupportNavigateUp(): Boolean {
-        finish()
-        return true
+    /**
+     * A NEW CALLSIGN WITHOUT A LOG OUT.
+     *
+     * Before this, the button answered "Already connected." and the callsign did not change
+     * until the pilot logged out and enrolled again with the password. The certificates do not
+     * depend on the callsign, so the saved enrollment connects again under the new name.
+     *
+     * The connection is made again by [TakAutoConnect.reconnect], the one path that also
+     * starts the bridge and the service with the callsign from the preferences. It refuses a
+     * second attempt while one is in progress.
+     *
+     * ⚠ NOT WHILE THE VIDEO IS LIVE OR THE AIRCRAFT FLIES. The reconnect closes the socket that
+     * carries the aircraft's position and starts the bridge again. The flying state is the
+     * bridge's own, which is null when the flight screen stopped the bridge; the change is not
+     * destructive, so that reading is enough here.
+     */
+    private fun changeCallsignWhileConnected(
+        prefs: android.content.SharedPreferences, oldCallsign: String, newCallsign: String,
+    ) {
+        val danger = ContextCompat.getColor(applicationContext, R.color.tp_state_danger)
+        if (VideoStreamerHolder.isActive) {
+            setStatus("Stop LIVE before you change the callsign.", danger)
+            return
+        }
+        if (TakBridgeHolder.hud()?.isFlying == true) {
+            setStatus("The aircraft is flying. Land before you change the callsign.", danger)
+            return
+        }
+        if (TakAutoConnect.connecting) {
+            setStatus("A connection attempt is in progress. Touch the button again in a moment.",
+                ContextCompat.getColor(applicationContext, R.color.tp_state_unknown))
+            return
+        }
+        AppLog.i(TAG, "callsign changed while connected — reconnecting with the saved enrollment")
+        prefs.edit().putString(KEY_CALLSIGN, newCallsign).apply()
+        followCallsignInVideo(prefs, oldCallsign = oldCallsign, newCallsign = newCallsign)
+        trackedCallsign = newCallsign
+        if (TakAutoConnect.reconnect(applicationContext)) {
+            setStatus("Callsign changed to \"$newCallsign\". Connecting again…",
+                ContextCompat.getColor(applicationContext, R.color.tp_state_unknown))
+        } else {
+            setStatus("The callsign is saved, but the connection did not start again. " +
+                "Touch the button again.", danger)
+        }
+        onChanged()
     }
 
     /**
@@ -232,7 +312,7 @@ class TakServerActivity : AppCompatActivity() {
      */
     private fun setupTakLock() {
         ConfigLock.install(
-            this, R.id.takLockConfig, TakConnectActivity.KEY_TAK_LOCKED, takLockedFields,
+            activity, R.id.takLockConfig, TakConnectActivity.KEY_TAK_LOCKED, takLockedFields,
             "Unlock TAK server settings?",
             "The lock prevents an accidental change to a server that works. " +
                 "A wrong value stops the aircraft sending data to your team.",
@@ -261,7 +341,7 @@ class TakServerActivity : AppCompatActivity() {
         // fails somewhere inside TLS, and the pilot gets a stack-shaped message about a handshake
         // — which reads as "the TAK server is broken" when the truth is there is no network at
         // all. One plain sentence, before anything else happens.
-        if (!NetworkStatus.hasInternet(this)) {
+        if (!NetworkStatus.hasInternet(activity)) {
             AppLog.w(TAG, "enroll aborted — no validated network")
             setStatus("No network connection. Connect to Wi-Fi or mobile data, then try again.",
                 ContextCompat.getColor(applicationContext, R.color.tp_state_danger))
@@ -369,7 +449,7 @@ class TakServerActivity : AppCompatActivity() {
             prefs.edit().putString(KEY_UID, uid).apply()
         }
         if (host.isEmpty() || ts.isEmpty() || cc.isEmpty()) {
-            setStatus("Saved enrollment incomplete — enroll again.", ContextCompat.getColor(applicationContext, R.color.tp_state_danger))
+            setStatus("The saved enrollment is not complete. Enroll again.", ContextCompat.getColor(applicationContext, R.color.tp_state_danger))
             setConnectBusy(false)
             return
         }
@@ -446,7 +526,7 @@ class TakServerActivity : AppCompatActivity() {
         // The same check cert A makes first. Without it the enrollment goes ahead, the socket
         // fails inside TLS, and the pilot gets a handshake message for what is really no
         // network at all.
-        if (!NetworkStatus.hasInternet(this)) {
+        if (!NetworkStatus.hasInternet(activity)) {
             AppLog.w(TAG, "Elevated enroll aborted — no validated network")
             setVideoChannelStatus("No network connection. Connect to Wi-Fi or mobile data, then try again.",
                 ContextCompat.getColor(applicationContext, R.color.tp_state_danger))
@@ -593,7 +673,7 @@ class TakServerActivity : AppCompatActivity() {
      *  but with no check boxes: nothing here can change what B is a member of. */
     private fun refreshVideoChannels() {
         // One reader for the Elevated list, shared with the flight screen's dialog.
-        TakMissionManager.listElevatedChannels(this) { chans -> renderVideoChannels(chans ?: return@listElevatedChannels) }
+        TakMissionManager.listElevatedChannels(activity) { chans -> renderVideoChannels(chans ?: return@listElevatedChannels) }
     }
 
     /**
@@ -664,7 +744,7 @@ class TakServerActivity : AppCompatActivity() {
                 // delete the saved enrollment (that is clearVideoEnrollment's job, on full Log
                 // Out); switching back on reconnects from the same saved certs.
                 ElevatedChannel.clear()
-                setVideoChannelStatus("Elevated account off — video goes out on the Standard account again.",
+                setVideoChannelStatus("The Elevated account is off. The video link goes out on the Standard account again.",
                     ContextCompat.getColor(applicationContext, R.color.tp_text_secondary))
             } else if (hasSavedVideoCerts(prefs)) {
                 reconnectVideoFromSaved(prefs)
@@ -678,7 +758,7 @@ class TakServerActivity : AppCompatActivity() {
             val u = videoUsername.text.toString().trim()
             val p = videoPassword.text.toString()
             if (h.isEmpty() || u.isEmpty() || p.isEmpty()) {
-                setVideoChannelStatus("Host (above), Elevated username and password are required.",
+                setVideoChannelStatus("The Elevated account needs the host (above), its username and its password.",
                     ContextCompat.getColor(applicationContext, R.color.tp_state_danger))
                 return@setOnClickListener
             }
@@ -712,7 +792,7 @@ class TakServerActivity : AppCompatActivity() {
         checkChannelOverlap()
         updatingVideoChannels = true
         for (ch in channels) {
-            val row = android.widget.CheckBox(this).apply {
+            val row = android.widget.CheckBox(activity).apply {
                 text = TakMissionManager.channelLabel(ch)
                 // ⚠ LOCKED IS NOT DISABLED — the same rule as the Standard rows above. Dimming
                 // the tick hides which channels are on, and that is the one thing a pilot opens
@@ -751,13 +831,13 @@ class TakServerActivity : AppCompatActivity() {
      */
     private fun pushElevatedActiveChannels() {
         val bits = latestVideoChannels.filter { it.active && it.bitpos >= 0 }.map { it.bitpos }
-        setVideoChannelStatus("Sending ${bits.size} active channel(s) for the Elevated account…",
+        setVideoChannelStatus("Sending the active channels of the Elevated account (${bits.size})…",
             ContextCompat.getColor(applicationContext, R.color.tp_text_secondary))
-        TakMissionManager.setElevatedActiveChannels(this, bits) { ok ->
+        TakMissionManager.setElevatedActiveChannels(activity, bits) { ok ->
             if (ok) {
                 AppLog.i(TAG, "Elevated active channels -> ${bits.size} channel(s)")
                 setVideoChannelStatus(
-                    "The server has ${bits.size} active channel(s) for the Elevated account. " +
+                    "The server accepted the active channels of the Elevated account (${bits.size}). " +
                         "This applies to every controller on that account.",
                     ContextCompat.getColor(applicationContext, R.color.tp_state_go))
             } else {
@@ -798,8 +878,8 @@ class TakServerActivity : AppCompatActivity() {
         }
         overlapWarningShown = true
         AppLog.w(TAG, "Standard and Elevated accounts share active channel(s): $shared")
-        setVideoChannelStatus("Standard and Elevated share channel ${shared.joinToString()} — " +
-            "everyone in it will get video. Fix this on the server.",
+        setVideoChannelStatus("The Standard and Elevated accounts are both in channel ${shared.joinToString()}. " +
+            "Everyone in that channel gets the video. Correct this on the server.",
             ContextCompat.getColor(applicationContext, R.color.tp_state_danger))
     }
 
@@ -836,7 +916,7 @@ class TakServerActivity : AppCompatActivity() {
      * EVERY CHANNEL CAN BE SWITCHED ON AND OFF, including a receive-only one. The check box is
      * the `active` flag, and `active` governs RECEIVE as well as send. A first version disabled
      * the box on a receive-only channel, which confused "cannot publish to it" with "cannot use
-     * it" — and left a channel that could be switched off from TAK Portal with no way to switch
+     * it" — and left a channel that could be switched off by a server administrator with no way to switch
      * it back on from the controller. A traffic feed such as ADS-B is exactly the channel a
      * pilot wants to turn off and on: it is noisy, and switching it off stops the traffic.
      *
@@ -855,7 +935,7 @@ class TakServerActivity : AppCompatActivity() {
             return
         }
         for (ch in channels) {
-            val row = android.widget.CheckBox(this).apply {
+            val row = android.widget.CheckBox(activity).apply {
                 // Two-way is the normal case and gets no label — a note on every row is
                 // noise, and the exception is what a pilot needs to see.
                 text = when {
@@ -904,9 +984,9 @@ class TakServerActivity : AppCompatActivity() {
      * enrolled as this user gets this set.
      */
     private fun pushActiveChannels() {
-        // ⚠ NEVER WRITE TO A SERVER THAT HAS NO CHANNELS. The TAK Aware developer reported
+        // ⚠ NEVER WRITE TO A SERVER THAT HAS NO CHANNELS. It is reported
         // that a channel change sent to a server which does not have channels
-        // enabled can do real damage server side — days of debugging on one deployment. No row
+        // enabled can do real damage server side. No row
         // exists when the list is empty, thus no toggle can fire this, but the guard is here
         // so that stays true if a caller is ever added.
         if (latestChannels.isEmpty()) {
@@ -915,10 +995,10 @@ class TakServerActivity : AppCompatActivity() {
         }
         val bits = latestChannels.filter { it.active && it.bitpos >= 0 }.map { it.bitpos }
         val status = findViewById<TextView>(R.id.takChannelsStatus)
-        status.text = "Sending ${bits.size} active channel(s) to the server…"
+        status.text = "Sending the active channels to the server (${bits.size})…"
         TakMissionManager.setActiveChannels(bits) { ok ->
-            status.text = if (ok) "Server accepted ${bits.size} active channel(s)."
-                          else "The server refused the change. See the log."
+            status.text = if (ok) "The server accepted the active channels (${bits.size})."
+                          else "The server refused the change. See the Debug Log."
             status.setTextColor(androidx.core.content.ContextCompat.getColor(applicationContext,
                 if (ok) R.color.tp_state_go else R.color.tp_state_danger))
             // Read it back. The server is the truth, not what was just tapped.
@@ -926,8 +1006,8 @@ class TakServerActivity : AppCompatActivity() {
         }
     }
 
-    /** Re-reads the channels from the server and repaints. The server can be changed from TAK
-     *  Portal by an administrator, thus the screen must follow it and not a local copy. */
+    /** Re-reads the channels from the server and repaints. The server can be changed
+     *  by a server administrator, thus the screen must follow it and not a local copy. */
     private fun refreshChannels() {
         TakMissionManager.listChannels { chans ->
             updatingChannels = true
@@ -943,6 +1023,7 @@ class TakServerActivity : AppCompatActivity() {
         refreshChannels()
         findViewById<TextView>(R.id.takChannelsStatus)?.text =
             "The server changed the channels. The list is up to date."
+        onChanged()
     }
 
     /**
@@ -966,18 +1047,20 @@ class TakServerActivity : AppCompatActivity() {
                 if (connected) {
                     AppLog.i(TAG, "TAK connected — reading the channels")
                     setStatus(
-                        if (callsign != null) "Connected. Streaming drone PLI as \"$callsign\"."
+                        if (callsign != null) "Connected. The aircraft position is sent as \"$callsign\"."
                         else "Connected.",
                         ContextCompat.getColor(applicationContext, R.color.tp_state_go),
                     )
                     refreshChannels()
+                    onChanged()
                 } else if (callsign != null) {
                     // Only speak up once this screen has actually attempted a connection —
                     // otherwise an unrelated disconnect event would paint a failure over a
                     // screen the pilot has not asked to connect from yet.
                     AppLog.w(TAG, "TAK not connected — retrying")
-                    setStatus("Not connected. Check the server and the certificates. Retrying…",
+                    setStatus("Not connected. The app tries again. Check the server settings and the enrollment.",
                         ContextCompat.getColor(applicationContext, R.color.tp_state_danger))
+                    onChanged()
                 }
             }
         }
@@ -994,8 +1077,34 @@ class TakServerActivity : AppCompatActivity() {
      *  treat a repaint as a pilot's tap and PUT it straight back. */
     private var updatingChannels = false
 
+    /**
+     * THE BROADCAST ID FOLLOWS THE CALLSIGN: each video server whose id
+     * is empty or still the old callsign takes the new one. An id set on purpose stays. Not
+     * while the video section is locked: the lock stops every change to it.
+     */
+    private fun followCallsignInVideo(
+        prefs: android.content.SharedPreferences, oldCallsign: String?, newCallsign: String,
+    ) {
+        if (prefs.getBoolean("video_config_locked", false)) return
+        val edit = prefs.edit()
+        var changed = false
+        for (slot in 1..2) {
+            val key = VideoServersPanel.vKey(slot, "streamid")
+            val now = prefs.getString(key, "") ?: ""
+            val next = SafeName.followCallsign(now, oldCallsign, newCallsign) ?: continue
+            if (next == now) continue
+            edit.putString(key, next)
+            changed = true
+            AppLog.i(TAG, "video server $slot broadcast id follows the callsign")
+        }
+        if (!changed) return
+        edit.apply()
+        VideoServersPanel.mirrorActiveSlot(prefs)
+        onVideoIdsChanged()
+    }
+
     companion object {
-        private const val TAG = "TakServerActivity"
+        private const val TAG = "TakServerPanel"
 
         /** ⚠ The same preference FILE Pre-Flight uses — nothing migrated when this screen took
          *  the fields, so every key below is the key that was already written. */

@@ -205,7 +205,7 @@
         <!-- FOUR STATUS ROWS: permissions, wifi, TAK, media server.
              The dot is 8dp and the text 11sp — PER-DEVICE, this screen is 768dp wide. -->
 
-        <!-- ⚠ A CONTROLLER ONCE FLEW A 12.5-HOUR MISSION WITH LOCATION DENIED AND NOBODY KNEW.
+        <!-- ⚠ A CONTROLLER ONCE FLEW WITH LOCATION DENIED AND NOBODY KNEW.
              Android denies silently at setup.
              The aircraft flew, the video streamed and the markers worked — only the PILOT was
              missing, published at 0,0 in the "position not known" form for the whole mission,
@@ -336,12 +336,21 @@
                 android:layout_gravity="center_horizontal" />
             <TextView android:id="@+id/homeAircraft" style="@style/homeCardValue"
                 android:text="—" android:layout_gravity="center_horizontal" />
+            <!-- THE DJI GEO UNLOCK CERTIFICATE ON THIS AIRCRAFT.
+                 Directly under the aircraft because it belongs to the airframe, not to the
+                 app. Read off the aircraft once per connect; see GeoUnlock. Green: a
+                 certificate is on, in date. Red: present but off, or expired. Grey: none.
+                 Amber dash: not read. One more 2dp-margin sub row: the card had about 165dp
+                 of free band on the RC Plus 2 (measured, note below). -->
+            <TextView android:id="@+id/homeGeoUnlock" style="@style/homeCardSub"
+                android:text="" android:layout_gravity="center_horizontal"
+                android:layout_marginTop="2dp" />
             <TextView android:id="@+id/homeSdk" style="@style/homeCardSub"
                 android:text="MSDK —" android:layout_gravity="center_horizontal" />
             <!-- The two battery levels READ BACK FROM THE AIRCRAFT, not the saved
                  preference. They decide how long this flight can last, which is a pre-flight
                  decision, and reading the aircraft's own values is the only way to catch an
-                 Apply that silently did not take. On the Mini 2 they cannot be changed at all
+                 Apply that silently did not take. On some airframes they cannot be changed at all
                  — it warns at 20% and lands at 10% whatever Pre-Flight says — so this line is
                  the pilot's only statement of what will actually happen.
 

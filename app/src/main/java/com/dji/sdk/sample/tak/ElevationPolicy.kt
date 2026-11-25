@@ -10,7 +10,7 @@ package com.dji.sdk.sample.tak
  *  - DTED is height above MEAN SEA LEVEL (the geoid);
  *  - a CoT contact carries `hae`, height above the WGS84 ELLIPSOID.
  *
- * MSL and HAE differ by the geoid separation N, about +12 m at the test site: `hae = msl + N`.
+ * MSL and HAE differ by the geoid separation N, tens of metres in places: `hae = msl + N`.
  */
 
 /** Where the aircraft's sea-level height came from, so a reader can tell a fact from an estimate. */
@@ -80,13 +80,13 @@ internal fun pinHeightAboveAircraft(
 /**
  * The geoid separation the aircraft's own receiver applies, from its two altitudes:
  * `N = hae − msl`. Both come from one solution, so the fix's own noise cancels — the aircraft
- * GPS height drifted 309 m to 188 m in the first minute of one flight and N is untouched
+ * GPS height drifted by more than 100 m in the first minute of one flight and N is untouched
  * by that. Null when either figure is missing or the pair is implausible; the plausible band is
  * the whole earth's, −110 m to +90 m, with margin.
  *
  * ⚠ **THE SEPARATION WAS ONCE IGNORED.** A contact's `hae` was differenced against the
- * aircraft's MSL without this, carrying the separation: 12.2 m measured, 2.3° at
- * 253 m and 24° at 26 m. Ground contacts had been moved onto DTED to dodge it; everything
+ * aircraft's MSL without this, carrying the separation: with 10 m of it, about 2° at
+ * 250 m and over 20° at 25 m. Ground contacts had been moved onto DTED to dodge it; everything
  * else — a person on a roof, another aircraft, a non-ground marker — still carried it.
  */
 internal fun geoidSeparation(haeM: Double, mslM: Double): Double? {
@@ -104,7 +104,7 @@ internal fun reportedHaeToMsl(haeM: Double, geoidN: Double?): Double =
 /**
  * Smooths the geoid separation across samples. Measured in flight: the aircraft reports both
  * altitudes in whole metres and they do not come from the same instant, so the raw N walked
- * from 10 to 16 m over one flight around a true 12.5 — up to 3.5 m, half a degree at 30 m,
+ * several metres to either side of the true value over one flight — up to 3.5 m, half a degree at 30 m,
  * flickering at 2 Hz. A slow exponential average holds it near the truth; the first sample
  * seeds it so there is never a period of "no separation" once one has been seen.
  */

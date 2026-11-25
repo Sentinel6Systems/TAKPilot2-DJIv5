@@ -13,7 +13,7 @@ import kotlin.math.floor
  * real cells around a controlled-airspace airport, whose corners land exactly on 1/120° boundaries
  * (e.g. 45.1333345… → 45.1416679…, exactly one grid step). So a point's cell is pure integer
  * arithmetic: `floor(lat * 120)`, `floor(lon * 120)`. No geometry is stored and no
- * point-in-polygon test is needed, which is what keeps a statewide dataset small enough to sit
+ * point-in-polygon test is needed, which is what keeps a dataset for a large area small enough to sit
  * in a HashMap and be queried on the flight screen's tick.
  *
  * Row/col are derived from each feature's LATITUDE/LONGITUDE fields — the cell *center* — rather
@@ -46,7 +46,7 @@ object UasfmIndex {
     }
 
     /**
-     * Warms the index off the main thread. Call once at app start: a statewide dataset is tens
+     * Warms the index off the main thread. Call once at app start: a dataset for a large area is tens
      * of thousands of rows, and [ensureLoaded] is otherwise first triggered from the flight
      * screen's HUD tick — i.e. on the main thread, stalling the video screen for the length of
      * the read. Safe to call when no data is downloaded (loads an empty map).

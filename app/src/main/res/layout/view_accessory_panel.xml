@@ -258,7 +258,7 @@
             android:id="@+id/accessorySpeakerNoMessages"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="No messages recorded.\nPre-Flight → 7. Speaker Messages."
+            android:text="No messages recorded.\nPre-Flight → Speaker."
             android:textColor="@color/tp_text_secondary"
             android:textSize="12sp"
             android:visibility="gone" />

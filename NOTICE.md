@@ -32,6 +32,9 @@ made and so that the same code compiles on an older Kotlin toolchain. Changes, e
 - `Constants.MTU` 1500 -> 1316. It sizes an outgoing packet and the library does not subtract
   the IP and UDP headers, so 1500 put 1360 bytes on the wire — larger than an ordinary path
   carries. `READ_BUFFER` keeps the receive path at 1500.
+- `MpegTsPacketizer` put the stuffing of a frame that fits in its first packet inside the
+  payload, so every small frame went out corrupt. The stuffing is now in that packet's
+  adaptation field. `MpegTsPacketizerTest` holds it.
 - `setAuthorization` threw a bare `TODO()`; it throws with a message saying where the
   credentials go. SRT has no user or password field.
 - Seven enum files called `Enum.entries` and now call `values()`; `BitrateChecker` was Java and

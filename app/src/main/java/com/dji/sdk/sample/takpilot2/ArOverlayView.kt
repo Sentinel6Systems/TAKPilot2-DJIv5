@@ -265,7 +265,7 @@ class ArOverlayView @JvmOverloads constructor(
         if (geoidN == null && aircraftMsl != null && !geoidMissingLogged) {
             geoidMissingLogged = true
             AppLog.w(TAG, "no geoid separation from the aircraft — reported contact heights " +
-                "carry the hae/MSL offset (about 12 m at the test site); ground contacts are " +
+                "carry the hae/MSL offset (tens of metres in places); ground contacts are " +
                 "unaffected, they take the terrain")
         }
 
@@ -381,9 +381,9 @@ class ArOverlayView @JvmOverloads constructor(
             // floor, a bridge, another aircraft.
             //   Caveat: CotParser reads it from the `hae` attribute, i.e. height above the WGS84
             //   ELLIPSOID, while aircraftMsl is MSL (DTED takeoff terrain + height climbed).
-            //   Subtracting one from the other carries the geoid separation — order 10-15 m
-            //   locally. That is nothing at 1 km and about 18 degrees at 30 m, so if contacts
-            //   render systematically LOW and worsen as you close on them, this is why.
+            //   Subtracting one from the other carries the geoid separation — tens of metres
+            //   in places. Ten metres is nothing at 1 km and about 18 degrees at 30 m, so if
+            //   contacts render systematically LOW and worsen as you close on them, this is why.
             //
             // TERRAIN (fallback): ground elevation under the contact from DTED. Self-consistent
             // in MSL with no datum mixing, and accurate to roughly a person's height for anyone
@@ -422,8 +422,8 @@ class ArOverlayView @JvmOverloads constructor(
                 isUsableAltitude(reported)) reported - hud.alt else null
             // GROUND CONTACTS USE TERRAIN, NOT THEIR OWN REPORTED ALTITUDE (measured: the
             // contact publishes `hae` above the WGS84 ELLIPSOID while aircraftMsl is MSL, and a
-            // ~12m geoid separation put a ground icon 2.3 deg high at 253m — visibly up and
-            // right of the crosshair aimed dead at its map position). For anything whose CoT
+            // geoid separation of several metres put a ground icon degrees high at close
+            // range — visibly up and right of the crosshair aimed dead at its map position). For anything whose CoT
             // type says GROUND the question is moot: it stands on the terrain, and DTED is
             // self-consistent in MSL with no datum to mix.
             //
@@ -556,8 +556,8 @@ class ArOverlayView @JvmOverloads constructor(
      * emit it: a METAR weather gateway sets `hae="9999999.0"` on every station marker, and other
      * sensor feeds do the same. Taken literally that places a marker ~10,000 km overhead, far
      * outside any field of view, and turns every nearby weather station into a bogus edge arrow
-     * pinned to the top of the frame. The test site alone had several reporting stations inside
-     * AR range, so this was not a theoretical case.
+     * pinned to the top of the frame. Several reporting stations can sit inside
+     * AR range, so this is not a theoretical case.
      *
      * Also rejects exact 0.0, which CoT uses about as loosely — CloudTAK self-markers publish it
      * (`"center": [lon, lat, 0]`) when they have no altitude fix.

@@ -152,8 +152,8 @@ public class CotParser {
                         // attention with traffic that matters.
                         //
                         // Dropping here rather than hiding at draw time is the point. They were
-                        // being stored and PERSISTED: 136 of the 155 entries in the saved-marker
-                        // file were METAR stations, which is most of that file. A view-level
+                        // being stored and PERSISTED: most of the stored entries in the saved-marker
+                        // file were METAR stations. A view-level
                         // toggle leaves that cost in place.
                         if (uid != null && uid.startsWith(METAR_UID_PREFIX)) return null;
                         // When the position was TRUE, for an air track moved forward to now:
@@ -172,7 +172,7 @@ public class CotParser {
                             // nothing. Applying it anyway was a real bug: near busy airspace the
                             // known-contacts map held every distinct aircraft for a MINIMUM of
                             // ~10 minutes (this floor plus TakUser.isExpired()'s own +5min grace),
-                            // growing effectively unbounded over a session — 161 "known" contacts
+                            // growing effectively unbounded over a session — many "known" contacts
                             // were held here while the live picture on a second TAK client showed
                             // a handful. That unbounded growth is the root cause traced to a
                             // sequence of app-process OOM kills.
@@ -260,7 +260,7 @@ public class CotParser {
 
             // Retention diagnostic — AIR DOMAIN EXCLUDED ON PURPOSE.
             //
-            // Logging every event flooded the log: ADS-B alone produced 552 events in one capture
+            // Logging every event flooded the log: ADS-B alone produced hundreds of events in one capture
             // and rotated the 1 MB file every ~4 minutes, which destroyed the very history being
             // diagnosed. Air tracks can never be persistent, so they tell this line nothing.
             if (!isAirDomain(type)) {
@@ -429,8 +429,8 @@ public class CotParser {
      * {@code TakMapMarkers} — never on a timeout.
      *
      * ⚠ AIR DOMAIN IS EXCLUDED, AND THAT EXCLUSION IS A SAFETY GUARD, NOT A TIDINESS RULE.
-     * Unbounded contact retention is what once OOM-killed the flight app in the air: the
-     * known-contacts map held 161 distinct aircraft while the live picture showed a handful. Air
+     * Unbounded contact retention is what once OOM-killed the flight app: the
+     * known-contacts map held many distinct aircraft while the live picture showed a handful. Air
      * tracks report constantly and declare an honest short stale window; they MUST keep expiring.
      * Do not relax this to "anything with the archived flag" — an ADS-B gateway that sets that flag
      * would reproduce the crash.
@@ -442,32 +442,32 @@ public class CotParser {
      *                 on ITS OWN position report and on nothing else. Thus an event with it is a
      *                 live client, never a placed item, whatever else it says. Without this
      *                 guard a client that put {@code <archived/>} on its own report would become
-     *                 immortal and would draw as a 2525 frame. No client observed on a live net
+     *                 immortal and would draw as a 2525 frame. No client observed
      *                 does that (see the census below), but the code did not stop it.
      */
     public static boolean isPersistentType(String type, boolean archived, boolean hasTakv) {
         if (hasTakv) return false;
         // ARCHIVED IS REQUIRED, AND THE TYPE STRING IS NOT TRUSTED ON ITS OWN.
         //
-        // Measured on a live net — 605 consecutive inbound events:
+        // Measured on a run of consecutive inbound events:
         //
-        //   552  a-f-A-C-F    archived=false   ADS-B aircraft
-        //    31  a-f-G-E-V-C  archived=false   CloudTAK USERS (live clients, re-broadcasting)
-        //    10  a-f-G-E-V    archived=false   ADS-B ground vehicles (ICAO-… uids)
-        //     2  a-f-G-U-C    archived=false   team PLI
-        //     1  a-u-G        archived=TRUE    a placed marker
-        //     1  a-f-G        archived=TRUE    a placed marker
+        //   most  a-f-A-C-F    archived=false   ADS-B aircraft
+        //   few   a-f-G-E-V-C  archived=false   CloudTAK USERS (live clients, re-broadcasting)
+        //   few   a-f-G-E-V    archived=false   ADS-B ground vehicles (ICAO-… uids)
+        //   few   a-f-G-U-C    archived=false   team PLI
+        //   few   a-u-G        archived=TRUE    a placed marker
+        //   few   a-f-G        archived=TRUE    a placed marker
         //
-        // Only the two placed markers carry the flag, and they came from two different clients.
+        // Only the placed markers carry the flag, and they came from different clients.
         // A type test cannot do this job: `a-f-G-E-V` (an ADS-B ground vehicle) and `a-f-G` (a
         // marker) differ only by a suffix, and `a-f-G-E-V-C` — CloudTAK's own users — reads as a
-        // marker by every type rule that also accepts `a-f-G`. Trusting the type made 152 of 155
+        // marker by every type rule that also accepts `a-f-G`. Trusting the type made almost all
         // stored entries immortal, including every user who had ever connected.
         //
         // ⚠ THE TRADE: a client that does not set `archived` gets no persistence — its markers
         // expire as they always did. That is the SAFE direction to fail. The opposite default
         // (persist unless told otherwise) is unbounded retention, which is what OOM-killed the
-        // flight app in the air.
+        // flight app.
         if (!archived) return false;
         // Belt and braces: a sender that sets `archived` on a track, a position report or a
         // sensor point must not be able to make it immortal.

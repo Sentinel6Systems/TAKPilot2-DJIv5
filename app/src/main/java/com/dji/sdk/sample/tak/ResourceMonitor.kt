@@ -12,8 +12,8 @@ import java.io.File
  *
  * The contact count is here deliberately. A stale-retention bug in
  * [com.taklite.client.tak.CotParser] once held every distinct ADS-B contact for at least ten
- * minutes regardless of how briefly it was live: 161 "known" contacts against a handful on a
- * second TAK client, ending in a sequence of app-process OOM kills in the air. The bug is
+ * minutes regardless of how briefly it was live: many "known" contacts against a handful on a
+ * second TAK client, ending in a sequence of app-process OOM kills. The bug is
  * fixed, but the count stays as the fastest way to see whether it
  * — or a future variant — is coming back, alongside the raw memory figures, right up to a crash.
  *
@@ -26,7 +26,7 @@ import java.io.File
  * locks this node to root on plenty of devices, so every read is wrapped and degrades to "—".
  *
  * ⚠ This application has ONE target — the RC Plus 2 — and the node is readable on it. An app
- * that runs on whatever phone is attached to an RC-N1 could not assume that; this one can, and
+ * that runs on whatever phone is attached to another controller could not assume that; this one can, and
  * the premise was checked against the hardware this app actually runs on.
  *
  * ⚠ `cpu=` may show "—/x%" on a modern Android. The system figure comes from `/proc/stat`, which
@@ -159,8 +159,8 @@ object ResourceMonitor {
      * One line for the log. Fixed field order so a flight's lines can be diffed or eyeballed
      * down a column.
      *
-     * `tak=` is the number that mattered in the OOM incident: the contact map held 161 aircraft
-     * while the live picture showed a handful, and the process was OOM-killed in the air. It
+     * `tak=` is the number that mattered in the OOM incident: the contact map held many aircraft
+     * while the live picture showed a handful, and the process was OOM-killed. It
      * should oscillate around the size of the real picture, not climb across a flight.
      */
     fun formattedLine(context: Context): String {

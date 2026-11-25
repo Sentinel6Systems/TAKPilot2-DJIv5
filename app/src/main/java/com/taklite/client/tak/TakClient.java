@@ -185,8 +185,8 @@ public class TakClient extends Thread {
                 // network says, so any character straddling a chunk boundary was decoded as two
                 // separate malformed fragments and became U+FFFD twice — the bytes are
                 // DESTROYED at that point, so nothing downstream can repair it. It shows up as
-                // mojibake in non-ASCII callsigns and remarks (Chinese, already seen in the
-                // field). A decoder carried across reads keeps the split bytes pending until
+                // mojibake in callsigns and remarks (non-ASCII callsigns and remarks
+                // occur). A decoder carried across reads keeps the split bytes pending until
                 // the rest of the character arrives. The <event> framing below is unchanged —
                 // it was already correct about partial and multiple events per read.
                 CharsetDecoder decoder = StandardCharsets.UTF_8.newDecoder()

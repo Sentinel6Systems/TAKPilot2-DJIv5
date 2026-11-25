@@ -73,8 +73,8 @@ object ArSettings {
      *
      * ⚠ THIS IS MSL, NOT AGL, because MSL is what ADS-B actually reports. Converting to AGL
      * would need a terrain lookup at each contact's position, and would silently change
-     * meaning wherever DTED is missing. At ~590ft ground, 3000ft MSL is about 2400ft AGL;
-     * somewhere mountainous the same number sits much lower above the ground — worth knowing
+     * meaning wherever DTED is missing. Over low ground 3000ft MSL is close to 3000ft AGL;
+     * over high ground it is much less, so the same number sits much lower above the ground — worth knowing
      * before flying this in different terrain.
      *
      * Contacts with no usable altitude are NOT filtered: an unknown altitude is not evidence

@@ -35,8 +35,8 @@ import java.util.TimeZone
  * whether TakManager is connected, so the record is written with no server and no network.
  *
  * **The callback thread is never blocked.** All file and MediaStore work occurs on a dedicated
- * worker thread. [onTelemetry] only checks the throttle and posts. This 2Hz safety channel was
- * flooded one time before, and an aircraft hit a wall.
+ * worker thread. [onTelemetry] only checks the throttle and posts. A blocked callback thread
+ * delays flight-safety data.
  *
  * The folder has a size limit. The oldest files are deleted first — the same rule as AppLog's
  * public archive (size measures data volume; age does not). 50 MB holds months of flying at

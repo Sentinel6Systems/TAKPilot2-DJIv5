@@ -69,7 +69,7 @@ object TakAutoConnect {
      * [attemptOnAppLaunch] fires once, from the home screen's `onCreate`, and
      * the home screen is `singleTask` — so coming back to it does not run again, and
      * `attemptedThisProcess` would block it anyway. The retry that actually covered the pilot
-     * was the one in Pre-Flight's own `onCreate`, and that went to [TakServerActivity] with
+     * was the one in Pre-Flight's own `onCreate`, and that went to [TakServerPanel] with
      * the rest of the TAK configuration. The result was an app that would not reconnect unless
      * the pilot opened a screen they have no other reason to open, or tapped the flight
      * screen's TAK icon.

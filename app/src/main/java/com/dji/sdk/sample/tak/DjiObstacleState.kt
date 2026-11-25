@@ -29,9 +29,9 @@ import dji.v5.manager.aircraft.perception.listener.ObstacleDataListener
  *   behavior in v5 with no public switch" AND THAT WAS FALSE.** It was written from the one
  *   API somebody found, not from the SDK surface, and it cost a flight: the Pre-Flight
  *   landing box was wired to nothing, the status line said "not read yet" for ever, and the
- *   aircraft descended with whatever the last app left behind. Disassembled from
- *   `dji-sdk-v5-aircraft-provided-5.18.0.jar`, `IVisualManager` and
- *   `IPerceptionCommon` carry, each with a getter:
+ *   aircraft descended with whatever the last app left behind. The SDK's
+ *   `IVisualManager` and
+ *   `IPerceptionCommon` interfaces carry, each with a getter:
  *
  *     setObstacleAvoidanceEnabled(bool, PerceptionDirection)   // UPWARD/DOWNWARD/HORIZONTAL
  *     setVisionPositioningEnabled(bool)

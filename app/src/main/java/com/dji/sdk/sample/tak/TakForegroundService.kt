@@ -14,7 +14,7 @@ import androidx.core.app.NotificationCompat
 import com.dji.sdk.sample.R
 
 /**
- * Keeps the TAK connection + drone PLI bridge alive while TAKPilot2 Go is backgrounded
+ * Keeps the TAK connection + drone PLI bridge alive while TAKPilot2 is backgrounded
  * or the screen is off. TakClient already auto-reconnects on socket drop; this service
  * just prevents Android from throttling/killing the process so the 2s PLI loop and the
  * RTSP push keep running during flight.

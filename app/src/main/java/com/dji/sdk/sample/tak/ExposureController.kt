@@ -19,7 +19,7 @@ import dji.v5.manager.KeyManager
  *
  * Everything is a CameraKey set through KeyManager. The strategy — VIDEO mode first, CENTER
  * metering, PROGRAM (full auto) exposure, pilot EV slider with a hidden brightness bias — was
- * tuned on a Mini 2; re-verify the bias and the +3.0 EV cap on the Matrice 4T before trusting
+ * tuned on another aircraft; re-verify the bias and the +3.0 EV cap on the Matrice 4T before trusting
  * them.
  *
  * Rule: do not trust onSuccess — read back what the camera actually
@@ -54,7 +54,7 @@ object ExposureController {
     val sliderMax: Int get() = EV_SLIDER.size - 1
 
     /** Hidden brightness bias, in 1/3-stop steps, added on top of whatever the pilot
-     *  sees/sets. Tuned to +2/3 EV on a Mini 2 (paired with CENTER metering); re-tune on
+     *  sees/sets. Tuned to +2/3 EV on another aircraft (paired with CENTER metering); re-tune on
      *  the M4T. */
     private const val HIDDEN_BIAS_STEPS = 2
 

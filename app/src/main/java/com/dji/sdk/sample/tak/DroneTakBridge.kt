@@ -101,6 +101,21 @@ class DroneTakBridge(
     @Volatile private var lastBatteryMaxMah = 0
     @Volatile private var lastBatteryRemainMah = 0
     @Volatile private var lastVoltageMv = 0
+    // THE SECOND BATTERY AND DJI'S COMBINED VIEW, for an aircraft with two (the M30). Null
+    // until answered; never answered on a one-battery aircraft. See BatteryPolicy.
+    @Volatile private var lastB2Pct: Int? = null
+    @Volatile private var lastB2MaxMah: Int? = null
+    @Volatile private var lastB2RemainMah: Int? = null
+    @Volatile private var lastB2VoltageMv: Int? = null
+    @Volatile private var lastAggPct: Int? = null
+    @Volatile private var lastAggMaxMah: Int? = null
+    @Volatile private var lastAggRemainMah: Int? = null
+    @Volatile private var lastAggVoltageMv: Int? = null
+    // ⚠ A PULLED BATTERY KEEPS ITS LAST PERCENT. Measured on the M30: with the
+    // left battery ejected its gauge stayed at 78 % — the aircraft stops sending, it does not
+    // send "gone". Its KeyConnection is what says so, and the gauge then shows nothing.
+    @Volatile private var lastB1Connected: Boolean? = null
+    @Volatile private var lastB2Connected: Boolean? = null
     @Volatile private var lastLowBattThreshold: Int? = null
     @Volatile private var lastSeriousBattThreshold: Int? = null
     // RC-to-aircraft link quality, 0-100 — the "controller signal strength" a pilot cares
@@ -265,6 +280,18 @@ class DroneTakBridge(
         BatteryKey.KeyFullChargeCapacity.create().listen(h) { lastBatteryMaxMah = it ?: 0 }
         BatteryKey.KeyChargeRemaining.create().listen(h) { lastBatteryRemainMah = it ?: 0 }
         BatteryKey.KeyVoltage.create().listen(h) { lastVoltageMv = it ?: 0 }
+        val second = dji.sdk.keyvalue.value.common.ComponentIndexType.RIGHT
+        BatteryKey.KeyConnection.create().listen(h) { lastB1Connected = it }
+        BatteryKey.KeyConnection.create(second).listen(h) { lastB2Connected = it }
+        BatteryKey.KeyChargeRemainingInPercent.create(second).listen(h) { lastB2Pct = it }
+        BatteryKey.KeyFullChargeCapacity.create(second).listen(h) { lastB2MaxMah = it }
+        BatteryKey.KeyChargeRemaining.create(second).listen(h) { lastB2RemainMah = it }
+        BatteryKey.KeyVoltage.create(second).listen(h) { lastB2VoltageMv = it }
+        val agg = dji.sdk.keyvalue.value.common.ComponentIndexType.AGGREGATION
+        BatteryKey.KeyChargeRemainingInPercent.create(agg).listen(h) { lastAggPct = it }
+        BatteryKey.KeyFullChargeCapacity.create(agg).listen(h) { lastAggMaxMah = it }
+        BatteryKey.KeyChargeRemaining.create(agg).listen(h) { lastAggRemainMah = it }
+        BatteryKey.KeyVoltage.create(agg).listen(h) { lastAggVoltageMv = it }
 
         GimbalKey.KeyGimbalAttitude.create().listen(h) {
             lastGimbalAttitude = it
@@ -402,6 +429,9 @@ class DroneTakBridge(
         lastWind = null
         lastGimbalAttitude = null
         lastGimbalYawRel = null
+        lastB2Pct = null; lastB2MaxMah = null; lastB2RemainMah = null; lastB2VoltageMv = null
+        lastAggPct = null; lastAggMaxMah = null; lastAggRemainMah = null; lastAggVoltageMv = null
+        lastB1Connected = null; lastB2Connected = null
         // The pose filter holds a bearing from the last run; easing into a new one from a
         // stale value would sweep the overlay on the first frames after a reconnect.
         smoothedBearing = null
@@ -437,12 +467,24 @@ class DroneTakBridge(
 
     private fun isGoingHome(): Boolean = lastFlightMode == FlightMode.GO_HOME
 
+    private fun batteryCount(): Int =
+        com.dji.sdk.sample.tak.aircraft.ActiveAircraft.profile.batteryCount
+
+    /** The battery figure for the CoT and the warnings. One battery: the first, as always. */
+    private fun batteryForTak(): BatteryPack = BatteryPolicy.combined(
+        batteryCount(),
+        BatteryPack(lastBatteryPct, lastBatteryMaxMah, lastBatteryRemainMah, lastVoltageMv),
+        lastB2Pct?.let { BatteryPack(it, lastB2MaxMah ?: 0, lastB2RemainMah ?: 0, lastB2VoltageMv ?: 0) },
+        lastAggPct?.let { BatteryPack(it, lastAggMaxMah ?: 0, lastAggRemainMah ?: 0, lastAggVoltageMv ?: 0) },
+        lastB1Connected, lastB2Connected,
+    )
+
     private fun warningsFrame() = FlightWarnings.Frame(
         flightMode = lastFlightMode,
         gpsLevel = lastGpsLevel,
         wind = lastWind,
         goingHome = isGoingHome(),
-        batteryPct = lastBatteryPct,
+        batteryPct = batteryForTak().pct,
         lowBatteryThresholdPct = lastLowBattThreshold,
         seriousBatteryThresholdPct = lastSeriousBattThreshold,
         homeSet = lastHomeSet,
@@ -496,7 +538,8 @@ class DroneTakBridge(
         // True heading (deg). KeyCompassHeading can be -180..180; normalize to 0..360.
         val heading = (((lastHeading ?: 0.0) % 360.0) + 360.0) % 360.0
 
-        val battery = lastBatteryPct
+        val pack = batteryForTak()
+        val battery = pack.pct
         val isFlying = lastIsFlying
         val flightTimeSec = lastFlightTimeSec
 
@@ -551,7 +594,7 @@ class DroneTakBridge(
             sensorFov, sensorVfov, sensorAzimuth, sensorElevation, sensorRange, 0.0,
             0.0, gimbalPitch, gimbalYaw,
             isFlying, flightTimeSec,
-            lastBatteryMaxMah, lastBatteryRemainMah, lastVoltageMv / 1000.0)
+            pack.fullMah, pack.remainMah, pack.voltageMv / 1000.0)
     }
 
     // Transition flags for the two pilot-fix states below — logged on change, not on every
@@ -671,8 +714,16 @@ class DroneTakBridge(
     private fun cameraBearing(rawYaw: Double, aircraftHeading: Double): Double {
         val relYaw = lastGimbalYawRel
         val base = if (relYaw != null && relYaw.isFinite()) aircraftHeading + relYaw else rawYaw
-        return CameraSlantPoint.norm360(base + TakBridgeHolder.currentBearingOffset)
+        // The lens offset beside the pilot's: the thermal lens of the M30T points 1.8 deg
+        // right of the gimbal figure (measured in flight). Zero on a visible lens.
+        return CameraSlantPoint.norm360(
+            base + TakBridgeHolder.currentBearingOffset + TakBridgeHolder.lensBearingOffset)
     }
+
+    /** The pilot's pitch calibration and the live lens's own offset, one sum for every user
+     *  of the camera pitch so the overlay, the look point and the wire cannot disagree. */
+    private fun pitchOffset(): Double =
+        TakBridgeHolder.currentPitchOffset + TakBridgeHolder.lensPitchOffset
 
     private fun pushCameraPoint(lat: Double, lon: Double, aglMeters: Double, aircraftHeading: Double) {
         val gimbal = lastGimbalAttitude
@@ -687,7 +738,7 @@ class DroneTakBridge(
         // Slant-range calibration bias — the pilot-adjustable aim offset. Ground error
         // from an aim bias scales as 1/sin²(pitch): at 200ft AGL one degree is ~5ft at 54°
         // down but ~320ft at 6°, so it hides at steep angles and must be measured shallow.
-        val pitchAdj = pitch + TakBridgeHolder.currentPitchOffset
+        val pitchAdj = pitch + pitchOffset()
 
         // ABOVE THE HORIZON THERE IS NO LOOK-POINT, SO PUBLISH NOTHING. An absent SPI is
         // honest; a fabricated one is worse than none, because the team will act on it.
@@ -750,6 +801,11 @@ class DroneTakBridge(
         val cameraMode: dji.sdk.keyvalue.value.camera.CameraMode? = null,
         /** KeyIsFlying, for the refusals that must not act on an airborne aircraft. */
         val isFlying: Boolean = false,
+        /** The gimbal's yaw relative to the aircraft's nose, degrees; null until reported. */
+        val gimbalYawRelDeg: Double? = null,
+        /** Each battery on a two-battery aircraft, for the HUD's two gauges; null on one. */
+        val battery1Pct: Int? = null,
+        val battery2Pct: Int? = null,
     )
 
     /**
@@ -770,7 +826,7 @@ class DroneTakBridge(
         val home = lastHomeLocation
         return Hud(
             lat, lon, loc?.altitude ?: 0.0, speed, heading,
-            lastBatteryPct,
+            batteryForTak().pct,
             lastSatCount,
             lastGimbalAttitude?.pitch, hasFix,
             home?.latitude ?: Double.NaN, home?.longitude ?: Double.NaN,
@@ -786,6 +842,9 @@ class DroneTakBridge(
             lastRthHeight,
             cameraMode = lastCameraMode,
             isFlying = lastIsFlying,
+            gimbalYawRelDeg = lastGimbalYawRel,
+            battery1Pct = if (batteryCount() >= 2 && lastB1Connected != false) lastBatteryPct else null,
+            battery2Pct = if (batteryCount() >= 2 && lastB2Connected != false) lastB2Pct else null,
         )
     }
 
@@ -848,7 +907,7 @@ class DroneTakBridge(
         if (lastLocation == null) return null
         val heading = CameraSlantPoint.norm360(lastHeading ?: 0.0)
         val rawBearing = cameraBearing(gimbal.yaw, heading)
-        val rawPitch = gimbal.pitch + TakBridgeHolder.currentPitchOffset
+        val rawPitch = gimbal.pitch + pitchOffset()
 
         val nowNs = System.nanoTime()
         val prevBrg = smoothedBearing
@@ -896,7 +955,7 @@ class DroneTakBridge(
         val gimbal = lastGimbalAttitude ?: return null
         val loc = lastLocation ?: return null
         if (!isValidLat(loc.latitude) || !isValidLon(loc.longitude)) return null
-        val pitchAdj = gimbal.pitch + TakBridgeHolder.currentPitchOffset
+        val pitchAdj = gimbal.pitch + pitchOffset()
         if (pitchAdj > -1.0) return null
         val relAlt = loc.altitude
         val heading = (((lastHeading ?: 0.0) % 360.0) + 360.0) % 360.0
@@ -915,7 +974,7 @@ class DroneTakBridge(
         val heading = (((lastHeading ?: 0.0) % 360.0) + 360.0) % 360.0
         val bearing = cameraBearing(gimbal.yaw, heading)
         val gp = CameraSlantPoint.compute(
-            loc.latitude, loc.longitude, relAlt, bearing, gimbal.pitch + TakBridgeHolder.currentPitchOffset,
+            loc.latitude, loc.longitude, relAlt, bearing, gimbal.pitch + pitchOffset(),
             ::elevationLookup, aircraftMsl(relAlt),
         )
         return Triple(gp.lat, gp.lon, gp.elevationMeters)

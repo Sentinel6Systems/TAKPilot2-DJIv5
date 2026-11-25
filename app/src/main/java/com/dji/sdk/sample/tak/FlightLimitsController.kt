@@ -36,7 +36,7 @@ import dji.v5.manager.KeyManager
  * so it still works if this app (or the whole controller) dies mid-flight. The max-radius
  * limit is a geofence — the aircraft refuses to fly past it and hovers at the boundary.
  *
- * Rule (written after a timed write burst crashed an aircraft):
+ * Rule (a burst of timed writes can destabilise an aircraft):
  * flight-controller writes happen at connect or on an explicit Apply, never on a timer.
  *
  * The apply and read-back path is **verified on the Matrice 4TD**: a limit changed 150 → 250
@@ -84,6 +84,10 @@ object FlightLimitsController {
         private set
     @Volatile var aircraftFailsafe: FailsafeAction? = null
         private set
+    /** The stick mapping the REMOTE CONTROLLER reports. Read with the others, so Pre-Flight
+     *  can show it beside the selection. Null until a read-back lands. */
+    @Volatile var aircraftStickMode: ControlMode? = null
+        private set
 
     /**
      * Set when the aircraft REFUSES a battery-threshold write. Some airframes own these levels
@@ -116,19 +120,63 @@ object FlightLimitsController {
 
     fun savedLowBatteryPct(context: Context): String = pref(context, KEY_LOW_BATT, "30")
     fun savedCriticalBatteryPct(context: Context): String = pref(context, KEY_CRIT_BATT, "15")
+    /** The stick mode is the CONTROLLER's, so it is one value and not one for each family. */
     fun savedStickMode(context: Context): StickMode =
-        StickMode.fromId(pref(context, KEY_STICK_MODE, StickMode.MODE_2.id))
+        StickMode.fromId(prefs(context).getString(KEY_STICK_MODE, StickMode.MODE_2.id))
 
     fun saveBattery(context: Context, lowPct: String, criticalPct: String) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString(KEY_LOW_BATT, lowPct.trim())
-            .putString(KEY_CRIT_BATT, criticalPct.trim())
+        val p = prefs(context)
+        p.edit()
+            .putString(FlightLimitsStore.keyFor(p, KEY_LOW_BATT), lowPct.trim())
+            .putString(FlightLimitsStore.keyFor(p, KEY_CRIT_BATT), criticalPct.trim())
             .apply()
     }
 
+    // ---- One set of limits for each aircraft family. The rules are in FlightLimitsStore. ----
+
+    private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    /** The family whose limits are in use: that of the last aircraft that answered. */
+    fun family(context: Context): String = FlightLimitsStore.family(prefs(context))
+
+    /** The words for the family in use, for the screen. Empty before any aircraft answered. */
+    fun familyName(context: Context): String = FlightLimitsStore.familyName(family(context))
+
+    /** Takes note of the aircraft's product type. True when the family in use changed. */
+    fun noteProductType(context: Context, productType: String?): Boolean =
+        FlightLimitsStore.note(prefs(context), productType)
+
+    /**
+     * Asks the aircraft what it is, takes note of it, then runs [then].
+     *
+     * ⚠ BEFORE EVERY SEND. The limits that go to an aircraft must be those of ITS family, and
+     * the family in the preferences is the LAST aircraft's until this one has answered. A
+     * fresh read here does not depend on the order in which other parts of the application
+     * come up. If the aircraft does not answer, the family stays and [then] still runs: that
+     * is what the application did before families.
+     */
+    private fun withAircraftKnown(context: Context, then: () -> Unit) {
+        // A completion callback can fire twice.
+        val once = java.util.concurrent.atomic.AtomicBoolean(false)
+        fun go() { if (once.compareAndSet(false, true)) then() }
+        runCatching {
+            KeyManager.getInstance().getValue(
+                KeyTools.createKey(dji.sdk.keyvalue.key.ProductKey.KeyProductType),
+                object : CommonCallbacks.CompletionCallbackWithParam<dji.sdk.keyvalue.value.product.ProductType> {
+                    override fun onSuccess(v: dji.sdk.keyvalue.value.product.ProductType?) {
+                        noteProductType(context, v?.name)
+                        go()
+                    }
+                    override fun onFailure(error: IDJIError) {
+                        AppLog.w(TAG, "product type not answered: ${error.description()}")
+                        go()
+                    }
+                })
+        }.onFailure { go() }
+    }
+
     fun saveStickMode(context: Context, mode: StickMode) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString(KEY_STICK_MODE, mode.id).apply()
+        prefs(context).edit().putString(KEY_STICK_MODE, mode.id).apply()
     }
 
     /** What the aircraft does when it loses the RC link. Ids are what's persisted.
@@ -153,20 +201,22 @@ object FlightLimitsController {
     fun savedFailsafe(context: Context): Failsafe =
         Failsafe.fromId(pref(context, KEY_FAILSAFE, Failsafe.GO_HOME.id))
 
+    /** A value of the family in use. See [FlightLimitsStore.read]. */
     private fun pref(context: Context, key: String, default: String): String =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(key, default) ?: default
+        FlightLimitsStore.read(prefs(context), key, default)
 
     fun save(context: Context, maxAltFt: String, maxRadiusFt: String, rthAltFt: String) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString(KEY_MAX_ALT_FT, maxAltFt.trim())
-            .putString(KEY_MAX_RADIUS_FT, maxRadiusFt.trim())
-            .putString(KEY_RTH_ALT_FT, rthAltFt.trim())
+        val p = prefs(context)
+        p.edit()
+            .putString(FlightLimitsStore.keyFor(p, KEY_MAX_ALT_FT), maxAltFt.trim())
+            .putString(FlightLimitsStore.keyFor(p, KEY_MAX_RADIUS_FT), maxRadiusFt.trim())
+            .putString(FlightLimitsStore.keyFor(p, KEY_RTH_ALT_FT), rthAltFt.trim())
             .apply()
     }
 
     fun saveFailsafe(context: Context, failsafe: Failsafe) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString(KEY_FAILSAFE, failsafe.id).apply()
+        val p = prefs(context)
+        p.edit().putString(FlightLimitsStore.keyFor(p, KEY_FAILSAFE), failsafe.id).apply()
     }
 
     // ------------------------------------------------------------------
@@ -190,8 +240,8 @@ object FlightLimitsController {
         // write chain, so a second fire does not merely repeat one step — it FORKS the chain,
         // and each fork can fork again, turning an ordered sequence of flight-controller writes
         // (height limit, distance limit, go-home height, failsafe, both battery thresholds,
-        // stick mode) into an interleaved burst. That is the exact shape of write that has
-        // crashed an aircraft, so the guard belongs here, in the
+        // stick mode) into an interleaved burst. A burst of timed writes can
+        // destabilise an aircraft, so the guard belongs here, in the
         // one place every chain step passes through, rather than at each call site.
         val answered = java.util.concurrent.atomic.AtomicBoolean(false)
         KeyManager.getInstance().setValue(
@@ -227,11 +277,13 @@ object FlightLimitsController {
 
     /** Apply whichever limits are configured (called once on connect). Skips any limit whose
      *  field is empty/unparseable — that limit is simply not touched. */
-    fun applyDefaults(context: Context) {
+    fun applyDefaults(context: Context) = withAircraftKnown(context) { applyDefaultsNow(context) }
+
+    private fun applyDefaultsNow(context: Context) {
         val maxAltM = ftToM(savedMaxAltitudeFt(context))
         val maxRadiusM = ftToM(savedMaxRadiusFt(context))
         val rthAltM = ftToM(savedRthAltitudeFt(context))
-        AppLog.i(TAG, "applyDefaults: maxAltM=$maxAltM maxRadiusM=$maxRadiusM rthAltM=$rthAltM " +
+        AppLog.i(TAG, "applyDefaults for family '${family(context)}': maxAltM=$maxAltM maxRadiusM=$maxRadiusM rthAltM=$rthAltM " +
             "failsafe=${savedFailsafe(context).id} (null = not configured, skipped)")
 
         maxAltM?.let { m -> setKey(FlightControllerKey.KeyHeightLimit, m, "KeyHeightLimit($m)") }
@@ -270,10 +322,31 @@ object FlightLimitsController {
         onDone: (Boolean, String) -> Unit,
     ) {
         if (!DjiSdkBridge.isProductConnected) {
-            onDone(false, "No aircraft connected. Settings are saved and will be applied when it connects.")
+            onDone(false, "No aircraft is connected. The settings are saved. The app sends them when the aircraft connects.")
             return
         }
+        // ⚠ THE PILOT SENDS WHAT THE SCREEN SHOWS, OR NOTHING. If the aircraft is of a
+        // different family from the set on the screen, this Apply stops: the screen loads the
+        // set of this aircraft, and the pilot looks at it before a second touch sends it.
+        val shown = family(context)
+        withAircraftKnown(context) {
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                if (family(context) != shown) {
+                    onDone(false, "This aircraft is of a different type. The screen now shows " +
+                        "the settings for it. Make sure that they are correct, then touch " +
+                        "Apply again.")
+                } else {
+                    applyToAircraftNow(context, onProgress, onDone)
+                }
+            }
+        }
+    }
 
+    private fun applyToAircraftNow(
+        context: Context,
+        onProgress: (Int, Int, String) -> Unit,
+        onDone: (Boolean, String) -> Unit,
+    ) {
         val lowPct = savedLowBatteryPct(context).trim().toIntOrNull()
         val critPct = savedCriticalBatteryPct(context).trim().toIntOrNull()
         val stick = savedStickMode(context)
@@ -309,28 +382,28 @@ object FlightLimitsController {
             })
         }
         ftToM(savedRthAltitudeFt(context))?.let { m ->
-            steps.add(Step("RTH altitude") { next ->
+            steps.add(Step("Return-home altitude") { next ->
                 setKey(FlightControllerKey.KeyGoHomeHeight, m, "KeyGoHomeHeight($m)",
-                    { e -> record("RTH altitude", e) }, next)
+                    { e -> record("Return-home altitude", e) }, next)
             })
         }
-        steps.add(Step("Signal-loss behaviour") { next ->
+        steps.add(Step("If the signal is lost") { next ->
             val b = savedFailsafe(context).sdk
             setKey(FlightControllerKey.KeyFailsafeAction, b, "KeyFailsafeAction($b)",
-                { e -> record("Signal-loss behaviour", e) }, next)
+                { e -> record("If the signal is lost", e) }, next)
         })
         if (lowPct != null) {
-            steps.add(Step("Low battery level") { next ->
+            steps.add(Step("Battery Warning") { next ->
                 setKey(FlightControllerKey.KeyLowBatteryWarningThreshold, lowPct,
                     "KeyLowBatteryWarningThreshold($lowPct)",
-                    { e -> record("Low battery level", e) }, next)
+                    { e -> record("Battery Warning", e) }, next)
             })
         }
         if (critPct != null) {
-            steps.add(Step("Critical battery level") { next ->
+            steps.add(Step("Battery Critical") { next ->
                 setKey(FlightControllerKey.KeySeriousLowBatteryWarningThreshold, critPct,
                     "KeySeriousLowBatteryWarningThreshold($critPct)",
-                    { e -> record("Critical battery level", e) }, next)
+                    { e -> record("Battery Critical", e) }, next)
             })
         }
         steps.add(Step("Stick mode") { next ->
@@ -342,7 +415,7 @@ object FlightLimitsController {
         // message before a single getter had answered — every other step here already threads
         // `next` through its SDK callback, and this one did not. The values then arrived after
         // the message and nothing re-rendered, so the line stayed empty.
-        steps.add(Step("Reading back") { next -> readBackAll { next() } })
+        steps.add(Step("Reading the aircraft") { next -> readBackAll { next() } })
 
         val total = steps.size
         val main = android.os.Handler(android.os.Looper.getMainLooper())
@@ -351,11 +424,11 @@ object FlightLimitsController {
                 val attempted = total - 1          // the read-back step is not a setting
                 val declined = synchronized(refused) { refused.toList() }
                 val summary = buildString {
-                    append("Applied ${attempted - declined.size} of $attempted setting(s).")
+                    append("The aircraft accepted ${attempted - declined.size} of $attempted settings.")
                     if (declined.isNotEmpty()) {
-                        append(" This aircraft refused: ${declined.joinToString(", ")}.")
+                        append(" It refused: ${declined.joinToString(", ")}.")
                     }
-                    append(" Values below are what the aircraft reports.")
+                    append(" The line below shows the settings in the aircraft now.")
                 }
                 main.post { onDone(declined.isEmpty(), summary) }
                 return
@@ -375,10 +448,10 @@ object FlightLimitsController {
     /** Asks the aircraft what it actually holds now. The answer, not the request, is what the
      *  Pre-Flight screen shows. */
     private fun readBackAll(done: () -> Unit) {
-        // Six getters in flight at once; `done` fires when the last one answers. A getter that
+        // Seven getters in flight at once; `done` fires when the last one answers. A getter that
         // never calls back would otherwise leave the Apply button disabled for good, so a
         // watchdog releases the barrier once. `fired` makes both paths one-shot.
-        val outstanding = java.util.concurrent.atomic.AtomicInteger(6)
+        val outstanding = java.util.concurrent.atomic.AtomicInteger(7)
         val fired = java.util.concurrent.atomic.AtomicBoolean(false)
         val main = android.os.Handler(android.os.Looper.getMainLooper())
         // Named so it can be REMOVED once the barrier fires — an already-spent watchdog that
@@ -427,7 +500,17 @@ object FlightLimitsController {
         read(FlightControllerKey.KeyHeightLimit, "max altitude") { aircraftMaxAltM = it }
         read(FlightControllerKey.KeyDistanceLimit, "max radius") { aircraftMaxRadiusM = it }
         read(FlightControllerKey.KeyGoHomeHeight, "RTH height") { aircraftRthAltM = it }
+        read(RemoteControllerKey.KeyControlMode, "stick mode") { aircraftStickMode = it }
     }
+
+    /**
+     * READS what the aircraft holds, and changes nothing. For Pre-Flight when it opens: the
+     * values under the fields must not wait for the pilot to touch Apply (design
+     * decision). Reads only, so it is not a write "on a timer".
+     *
+     * @param done on the main thread, when every getter answered or the watchdog fired.
+     */
+    fun readAircraft(done: () -> Unit) = readBackAll(done)
 
     /** Asks the aircraft what its signal-loss behavior actually is now, and logs it. */
     private fun readBackFailsafe() {
@@ -452,6 +535,7 @@ object FlightLimitsController {
         aircraftMaxRadiusM = null
         aircraftRthAltM = null
         aircraftFailsafe = null
+        aircraftStickMode = null
         batteryThresholdsRefused = false
     }
 

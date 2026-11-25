@@ -12,8 +12,8 @@ import org.junit.Test
  *
  *  - OFF: the path is byte-identical to what every earlier version built, so an installation
  *    that never opts in sees no change on the wire.
- *  - ON: `<id>-<8 lowercase hex>-Low`, the token BETWEEN the id and the suffix. The media
- *    server keys on the `-Low` ending and on the id's prefix; both must survive.
+ *  - ON: `<id>-<8 lowercase hex>-Low`, the token BETWEEN the id and the suffix. A media
+ *    server may key rules on the ending or the prefix; both must survive.
  *  - The same path reaches every address — the push, the advertisement, the preview — from
  *    one function, and the CoT video uid does NOT follow the token.
  *
@@ -139,7 +139,7 @@ class StreamPathTest {
 
         // The ConnectionEntry path is parsed out of the advertised url by the shared core.
         val xml = CotBuilder.buildPLI(
-            "PILOT-1", "M4TD-A1-Pilot", "Cyan", "Team Member",
+            "PILOT-1", "UAS-ALPHA-Pilot", "Cyan", "Team Member",
             45.1, -100.9, 35.0, 180.0, 0.0, 77,
             "TAKPilot2", "RC Plus 2", "Android", "1.2.1", c.advertiseUrl())
         assertTrue("ConnectionEntry path lost the token", "path=\"/$path\"" in xml)
@@ -153,7 +153,7 @@ class StreamPathTest {
      *  shared core's helper is package-private, so the rule is tested through the wire. */
     private fun videoUidOf(url: String): String {
         val xml = CotBuilder.buildPLI(
-            "PILOT-1", "M4TD-A1-Pilot", "Cyan", "Team Member",
+            "PILOT-1", "UAS-ALPHA-Pilot", "Cyan", "Team Member",
             45.1, -100.9, 35.0, 180.0, 0.0, 77,
             "TAKPilot2", "RC Plus 2", "Android", "1.2.1", url)
         return Regex("<__video uid=\"([^\"]+)\"").find(xml)!!.groupValues[1]

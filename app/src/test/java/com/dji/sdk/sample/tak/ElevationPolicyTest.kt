@@ -54,30 +54,30 @@ class ElevationPolicyTest {
 
     @Test
     fun `the separation is the receiver's own two altitudes differenced`() {
-        // At the test site: about +12 m, measured 12.2.
-        assertEquals(12.2, geoidSeparation(206.2, 194.0)!!, 1e-9)
+        // An example pair: the separation is tens of metres, depending on the place.
+        assertEquals(30.0, geoidSeparation(130.0, 100.0)!!, 1e-9)
     }
 
     @Test
     fun `no fix and nonsense give no separation`() {
         assertNull(geoidSeparation(0.0, 0.0))
-        assertNull(geoidSeparation(Double.NaN, 194.0))
-        assertNull(geoidSeparation(500.0, 194.0))   // 306 m: not a geoid on this planet
+        assertNull(geoidSeparation(Double.NaN, 100.0))
+        assertNull(geoidSeparation(500.0, 100.0))   // 400 m: not a geoid on this planet
     }
 
     @Test
     fun `the separation is seeded by the first sample and then moves slowly`() {
-        // In flight, raw samples walked 10 to 16 m around a true 12.5.
-        assertEquals(12.0, smoothGeoid(null, 12.0), 1e-9)
-        var n: Double? = 12.0
-        for (s in listOf(16.0, 10.0, 16.0, 10.0)) n = smoothGeoid(n, s)
+        // In flight, raw samples walked several metres to either side of the true value.
+        assertEquals(30.0, smoothGeoid(null, 30.0), 1e-9)
+        var n: Double? = 30.0
+        for (s in listOf(34.0, 28.0, 34.0, 28.0)) n = smoothGeoid(n, s)
         // Four extreme samples move it by less than half a metre.
-        assertEquals(12.0, n!!, 0.5)
+        assertEquals(30.0, n!!, 0.5)
     }
 
     @Test
     fun `a reported hae comes into the DTED frame when N is known and is left alone when not`() {
-        assertEquals(194.0, reportedHaeToMsl(206.2, 12.2), 1e-9)
-        assertEquals(206.2, reportedHaeToMsl(206.2, null), 1e-9)
+        assertEquals(100.0, reportedHaeToMsl(130.0, 30.0), 1e-9)
+        assertEquals(130.0, reportedHaeToMsl(130.0, null), 1e-9)
     }
 }

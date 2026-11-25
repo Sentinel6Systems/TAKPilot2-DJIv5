@@ -45,7 +45,7 @@ class OutboundLogRedactionTest {
     fun aUrlWithoutCredentialsIsUnchanged() {
         val plain = "rtsp://stream.example.com:8554/UAS-BRAVO-Low?tcp"
         assertEquals(plain, TakManager.redactCredentials(plain))
-        val marker = """<event type="a-u-G" uid="marker-cc742cef"><point lat="45.3" lon="-100.5"/></event>"""
+        val marker = """<event type="a-u-G" uid="marker-00000000"><point lat="45.3" lon="-100.5"/></event>"""
         assertEquals(marker, TakManager.redactCredentials(marker))
     }
 

@@ -106,6 +106,11 @@ class SrtClient(private val connectChecker: ConnectChecker) {
   val droppedVideoFrames: Long
     get() = srtSender.droppedVideoFrames
 
+  /** DIAGNOSTIC: "naks=N asked=A resent=R" since connect. See CommandsManager.nakCount. */
+  val nakSummary: String
+    get() = "acks=${commandsManager.ackCount} naks=${commandsManager.nakCount} asked=${commandsManager.nakPacketsAsked} " +
+      "resent=${commandsManager.nakPacketsResent}"
+
   val cacheSize: Int
     get() = srtSender.getCacheSize()
   val sentAudioFrames: Long
@@ -256,7 +261,7 @@ class SrtClient(private val connectChecker: ConnectChecker) {
               //
               // The library sent `senderDelay = 0`. The server then used its own default,
               // and every latency value set here was inert. Measured in flight against
-              // MediaMTX v1.20.0: msSendTsbPdDelay 500 (our number, echoed on a direction
+              // MediaMTX: msSendTsbPdDelay 500 (our number, echoed on a direction
               // that carries nothing) against msReceiveTsbPdDelay 120 (the server's default,
               // holding the stream that matters).
               //

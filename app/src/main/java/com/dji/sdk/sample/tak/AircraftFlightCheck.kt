@@ -17,7 +17,7 @@ import dji.v5.manager.KeyManager
  * adding the Basic mode.
  *
  * So the refusals that must not act on a flying aircraft — the mode switch, which closes the
- * socket a supervisor tracks the aircraft on, and Format Card, which destroys footage — ask
+ * socket a user tracks the aircraft on, and Format Card, which destroys footage — ask
  * fresh, with the TWO-argument `getValue` (the one-argument form reads MSDK's
  * local cache, which answers null for a key nothing has fetched).
  *

@@ -1,6 +1,5 @@
 package com.dji.sdk.sample.tak
 
-import kotlin.math.abs
 import kotlin.math.asin
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -14,7 +13,7 @@ import kotlin.math.tan
  *
  * Default (no [DtedIndex] coverage) assumes flat ground at the aircraft's takeoff altitude
  * (good over level terrain). When DTED coverage is available for the area, [compute] instead
- * iteratively refines the ground point against actual terrain elevation — see its doc.
+ * walks the line of sight out to the first ground it meets — see its doc.
  */
 object CameraSlantPoint {
 
@@ -24,8 +23,15 @@ object CameraSlantPoint {
     // When altitude/geometry can't give a valid range, plant the point this far along the
     // camera bearing (matches DJI UAS tool's behavior, so a point shows even on the ground).
     private const val FALLBACK_RANGE_M = 300.0
-    private const val TERRAIN_ITERATIONS = 4
-    private const val CONVERGE_M = 1.0
+    // THE WALK ALONG THE LINE OF SIGHT (see [compute]). Steps are short near the aircraft,
+    // where a metre of range matters, and grow with distance: 10 m out to 500 m, 2 % of the
+    // distance after that, 50 m at most. About 280 terrain reads to the 10 km limit; a terrain
+    // read is an array read (DtedTile holds the tile in memory).
+    private const val STEP_MIN_M = 10.0
+    private const val STEP_FRACTION = 0.02
+    private const val STEP_MAX_M = 50.0
+    /** Halvings of the last step once the ground is found: 50 m / 2^8 is under 0.2 m. */
+    private const val REFINE_STEPS = 8
 
     /**
      * @param elevationMeters terrain elevation at (lat, lon) as sampled from DTED during the
@@ -50,34 +56,41 @@ object CameraSlantPoint {
     /**
      * Where the camera is looking, projected onto the ground.
      *
-     * Follows DJI UAS tool's method: slant range = altitude / sin(|pitch|), capped to
-     * [MAX_RANGE_M]; if the geometry is invalid (no altitude, camera near level/up), fall
-     * back to [FALLBACK_RANGE_M] so a point still shows. Then project that HORIZONTAL
-     * distance from the aircraft along the camera bearing.
+     * WITHOUT TERRAIN ([elevationAt] null, or no coverage under the aircraft): DJI UAS tool's
+     * method over level ground at the takeoff height. Ground range = height / tan(|pitch|),
+     * held to [MAX_RANGE_M]; a camera near level or up has no solution and gets
+     * [FALLBACK_RANGE_M] so a point still shows. See [computeFlat].
      *
-     * When [elevationAt] is supplied (typically [DtedIndex]::elevationAt) and returns
-     * coverage for the aircraft's own position, this refines the flat-ground estimate by
-     * fixed-point iteration: [aglMeters] is DJI's altitude-above-takeoff-point, which the
-     * flat-ground path already treats as "height above the ground directly below the
-     * aircraft." Each iteration samples DTED elevation at the current candidate ground
-     * point, adjusts the effective height-above-target by the elevation delta between the
-     * aircraft's local ground and the target's ground, and recomputes — typically converges
-     * in 2-3 iterations over smooth terrain. Falls back to the flat-ground point if there's
-     * no DTED coverage at the aircraft's own position, or if a later iteration's candidate
-     * point walks outside the loaded tiles' coverage.
+     * WITH TERRAIN: the line of sight is WALKED out from the aircraft, and the answer is the
+     * FIRST place it is at or below the ground. That is what the camera sees: the near side of
+     * a hill, not the far side or the valley behind it.
      *
-     * Known limitation: DTED elevations are referenced to a geoid/MSL vertical datum, while
-     * [aglMeters] comes from DJI's WGS84-ellipsoid-based GPS altitude — the two can differ by
-     * tens of meters depending on location (geoid separation), which isn't corrected for
-     * here. This still meaningfully improves on the flat-ground assumption over hilly terrain
-     * (the dominant error source), but don't expect survey-grade accuracy.
+     * ⚠ THIS REPLACED A GUESS-AND-REPEAT SOLVE THAT GAVE WRONG ANSWERS AT SHALLOW ANGLES
+     * (measured in flight). It took a range from height / tan(angle), read the terrain height
+     * at that range, and repeated with the new height, four times. That settles only where the
+     * ground rises less steeply than the camera looks down. At 1.3 degrees down that is a 2 %
+     * slope. The ground toward the target rose 5 %, and the four rounds went 2591 m, 300 m,
+     * 1832 m, 58 m: the look-point was sent at 58 m with the camera on a target at 724 m. On
+     * the crosshair readout, on the SPI of every TAK client, and on a dropped marker. A steep
+     * camera settled, which is why the fault was not seen before.
+     *
+     * The aircraft's height in the terrain's frame is [aircraftMslMeters] when the caller has
+     * it. [aglMeters] is DJI's height above the TAKEOFF POINT, which is the height above the
+     * ground under the aircraft only until it flies over different ground (field-caught:
+     * 17 m lower ground put the point 68 m short at 370 m).
+     *
+     * Where the terrain data ends before the ground is found, the walk goes on over level
+     * ground at the last height read. The earth's curve is not included: 8 m at 10 km.
+     *
+     * Known limitation: DTED heights are on a geoid (MSL) datum; see [GroundPoint].
      *
      * @param lat,lon     aircraft position (deg)
-     * @param aglMeters   aircraft height above the ground point (m); assume flat ground
+     * @param aglMeters   aircraft height above the takeoff point (m)
      * @param bearingDeg  true bearing the camera points along (deg, 0..360)
      * @param pitchDeg    gimbal pitch (deg). DJI reports level=0, looking down=negative.
      * @param elevationAt optional terrain elevation lookup (meters) at a given (lat, lon);
-     *                    null/omitted keeps the original flat-ground behavior.
+     *                    null/omitted keeps the level-ground behavior.
+     * @param aircraftMslMeters the aircraft's height on the terrain's datum, when known.
      */
     fun compute(
         lat: Double, lon: Double, aglMeters: Double,
@@ -87,37 +100,51 @@ object CameraSlantPoint {
     ): GroundPoint {
         val flat = computeFlat(lat, lon, aglMeters, bearingDeg, pitchDeg)
         if (elevationAt == null) return flat
+        val groundUnderAircraft = elevationAt(lat, lon) ?: return flat
 
-        val groundElevAtAircraft = elevationAt(lat, lon) ?: return flat
-
-        var targetElev = groundElevAtAircraft
-        var point = flat
-        for (i in 0 until TERRAIN_ITERATIONS) {
-            // Height of the aircraft above the CANDIDATE TARGET.
-            //
-            // Prefer a true MSL frame when the caller can supply one: [aglMeters] is DJI's
-            // height above the TAKEOFF POINT, and the fallback below silently treats it as
-            // height above the ground directly beneath the aircraft. Those are equal only
-            // until the aircraft flies somewhere the terrain differs from the launch site —
-            // after that the ray is solved with the wrong height and the ground point lands
-            // short or long. Field-caught: flying out over ground ~17 m below the
-            // takeoff elevation put the SPoI ~68 m short at 370 m, i.e. 2.5 deg below where
-            // the camera was actually pointing, on the app's own crosshair AND on every other
-            // TAK client's map.
-            val effectiveAgl = if (aircraftMslMeters != null) {
-                aircraftMslMeters - targetElev
-            } else {
-                aglMeters + (groundElevAtAircraft - targetElev)
-            }
-            val candidate = computeFlat(lat, lon, effectiveAgl, bearingDeg, pitchDeg)
-            val sampled = elevationAt(candidate.lat, candidate.lon) ?: break
-            // Attach the elevation actually sampled AT this candidate — not targetElev, which
-            // at this instant still holds the *previous* round's value.
-            point = candidate.copy(elevationMeters = sampled)
-            if (abs(sampled - targetElev) < CONVERGE_M) break
-            targetElev = sampled
+        val aircraftElev = aircraftMslMeters ?: (groundUnderAircraft + aglMeters)
+        val depression = -pitchDeg
+        // NO LINE TO WALK: the camera is near level or up, the angle is not a real one, or the
+        // aircraft is not above its own ground. The same fallback as level ground gives, with
+        // the terrain height at that point when there is one.
+        if (!(depression > 1.0 && depression <= 90.0) || !(aircraftElev > groundUnderAircraft)) {
+            val fallback = computeFlat(
+                lat, lon, aircraftElev - groundUnderAircraft, bearingDeg, pitchDeg)
+            val e = elevationAt(fallback.lat, fallback.lon)
+            return if (e != null) fallback.copy(elevationMeters = e) else fallback
         }
-        return point
+
+        val drop = tan(depression * DEG)   // metres down for each metre out
+        var d = 0.0                        // the last distance where the line is above the ground
+        var groundAtD = groundUnderAircraft
+        while (d < MAX_RANGE_M) {
+            val next = minOf(d + (d * STEP_FRACTION).coerceIn(STEP_MIN_M, STEP_MAX_M), MAX_RANGE_M)
+            val at = project(lat, lon, bearingDeg, next)
+            val ground = elevationAt(at.lat, at.lon)
+            if (ground == null) {
+                // The terrain data ends here. Level ground at the last height from here on.
+                val more = (aircraftElev - d * drop - groundAtD) / drop
+                return project(lat, lon, bearingDeg, (d + more).coerceIn(d, MAX_RANGE_M))
+            }
+            if (aircraftElev - next * drop <= ground) {
+                // The ground is between d and next. Halve the step to find where.
+                var above = d
+                var below = next
+                var groundBelow: Double = ground
+                for (i in 0 until REFINE_STEPS) {
+                    val mid = (above + below) / 2.0
+                    val m = project(lat, lon, bearingDeg, mid)
+                    val g = elevationAt(m.lat, m.lon) ?: break
+                    if (aircraftElev - mid * drop <= g) { below = mid; groundBelow = g } else above = mid
+                }
+                return project(lat, lon, bearingDeg, below).copy(elevationMeters = groundBelow)
+            }
+            d = next
+            groundAtD = ground
+        }
+        // No ground inside the limit. Far and imprecise, not invalid: held at the limit, as
+        // computeFlat holds it.
+        return project(lat, lon, bearingDeg, MAX_RANGE_M).copy(elevationMeters = groundAtD)
     }
 
     private fun computeFlat(

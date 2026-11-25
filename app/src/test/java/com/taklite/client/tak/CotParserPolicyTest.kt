@@ -6,11 +6,11 @@ import org.junit.Test
 
 /**
  * The two classification rules the parser applies to every inbound event, pinned against the
- * cases measured on a live TAK net.
+ * event shapes TAK clients send.
  *
  * `isPersistentType` decides what survives the stale sweep. `isLiveClient` decides what draws as
- * a team dot rather than a 2525 frame. Each row below is a real event shape from a wire
- * census — see the notes on the two methods. A change that flips one of these
+ * a team dot rather than a 2525 frame. Each row below is an event shape a client
+ * sends — see the notes on the two methods. A change that flips one of these
  * rows changes what a pilot sees on the map.
  */
 class CotParserPolicyTest {
@@ -47,7 +47,7 @@ class CotParserPolicyTest {
 
     @Test
     fun aCloudTakUserIsALiveClientAndNeverPersistent() {
-        // a-f-G-E-V-C archived=false takv=true endpoint=true — 168 of these in one capture.
+        // a-f-G-E-V-C archived=false takv=true endpoint=true — there can be many of these.
         val persistent = CotParser.isPersistentType("a-f-G-E-V-C", false, true)
         assertFalse(persistent)
         assertTrue(CotParser.isLiveClient(true, true, persistent))
@@ -74,7 +74,7 @@ class CotParserPolicyTest {
 
     @Test
     fun anAirTrackIsNeverPersistentEvenWhenArchived() {
-        // The OOM guard: 161 ADS-B aircraft must keep expiring.
+        // The OOM guard: many ADS-B aircraft must keep expiring.
         assertFalse(CotParser.isPersistentType("a-f-A-C-F", true, false))
     }
 
@@ -106,8 +106,8 @@ class CotParserPolicyTest {
 
     @Test
     fun adsbTrafficIsNotAUasEvenWhenItsTypeLooksMilitary() {
-        // The whole point of the split. a-f-A-C-F is the ordinary ADS-B shape (552 of 605 events
-        // in one census); a-f-A-M-F-Q is what a gateway may send for a military
+        // The whole point of the split. a-f-A-C-F is the ordinary ADS-B shape (most ADS-B
+        // events); a-f-A-M-F-Q is what a gateway may send for a military
         // aircraft, and a TYPE test would paint it as the other aircraft of the flight.
         assertFalse(CotParser.isUasReport("a-f-A-C-F", false))
         assertFalse(CotParser.isUasReport("a-f-A-M-F-Q", false))

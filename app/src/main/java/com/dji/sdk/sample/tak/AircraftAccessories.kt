@@ -71,8 +71,8 @@ object AircraftAccessories {
      * sample:
      *
      * ```
-     * 21:34:08.419  light on/off: read-back = 0 (asked 1)      <- sampled here
-     * 21:34:08.438  light widgets changed: on=1 bright=53      <- the truth, 19ms later
+     * t+0 ms   light on/off: read-back = 0 (asked 1)      <- sampled here
+     * t+19 ms  light widgets changed: on=1 bright=53      <- the truth, 19ms later
      * ```
      *
      * The light was on. The panel said it had refused, painted the pill off and left it there.
@@ -790,10 +790,10 @@ object AircraftAccessories {
      * control look broken when first measured:
      *
      * ```
-     * 22:07:29.855  asking for volume 14
-     * 22:07:29.934  read-back: vol=52     <- the value from BEFORE the write
-     * 22:07:32.177  asking for volume 24
-     * 22:07:32.211  read-back: vol=14     <- the PREVIOUS write, one behind for ever
+     * t+0 ms     asking for volume 14
+     * t+79 ms    read-back: vol=52     <- the value from BEFORE the write
+     * t+2322 ms  asking for volume 24
+     * t+2356 ms  read-back: vol=14     <- the PREVIOUS write, one behind for ever
      * ```
      *
      * `MegaphoneManager`'s getters answer from a cache that the write has not reached yet, so a

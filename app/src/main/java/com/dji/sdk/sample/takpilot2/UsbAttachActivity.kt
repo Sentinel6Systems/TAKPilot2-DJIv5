@@ -19,7 +19,7 @@ import com.taklite.util.AppLog
  * it exists so a forgotten intent flag cannot stack a second Home. The fix is to stop
  * pointing USB attach at Home, not to weaken the launch mode. `singleTop` would be WORSE: Home
  * is not on top during a flight, so the intent would build a second Home above the flight
- * screen — same teardown, plus the stacked Home the specification forbids.
+ * screen — same teardown, plus a stacked Home, which must never exist.
  *
  * Structure follows DJI's own v5 sample (`UsbAttachActivity`, translucent, filter + accessory
  * meta-data moved off the launcher). Its BODY is deliberately not copied: the sample does

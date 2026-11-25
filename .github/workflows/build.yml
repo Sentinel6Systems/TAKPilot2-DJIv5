@@ -25,8 +25,9 @@ jobs:
       - name: Assemble release
         run: ./gradlew :app:assembleRelease
 
-      - name: Lint vital
-        run: ./gradlew :app:lintVitalRelease
+      # lintVitalRelease does not exist here: app/build.gradle sets checkReleaseBuilds false.
+      - name: Lint
+        run: ./gradlew :app:lintRelease
 
       - name: Upload test reports on failure
         if: failure()

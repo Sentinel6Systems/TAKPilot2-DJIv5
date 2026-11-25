@@ -15,8 +15,8 @@ import com.dji.sdk.sample.R
  * The readouts sit over a picture whose brightness the pilot does not control. White text over
  * snow, wet asphalt or a white roof washes out. Two answers were used before this one:
  *
- *  1. A DROP SHADOW (`hudText`). It is a soft halo below and to one side, not a border. The
- *     specification says plainly that it "is not enough by itself".
+ *  1. A DROP SHADOW (`hudText`). It is a soft halo below and to one side, not a border. It
+ *     is not enough by itself.
  *  2. A TRANSLUCENT PANEL behind each block (`bg_hud_panel`). It works, but it covers live
  *     video that the pilot is flying from. Its opacity was walked down three times — 55 % to
  *     40 % to 20 % — each step trading legibility for picture, because the two fight and a

@@ -121,7 +121,8 @@ object DtedStore {
     /** Imports the picked document as a new region named after [displayName] (extension
      *  stripped): a .zip has every .dt0-.dt5 entry extracted into the shared pool
      *  (overwriting any same-named tile in place — the newest import always wins, no
-     *  confirmation needed, by design); anything else is imported as a lone-tile region.
+     *  confirmation needed, by design). Anything that is not a .zip is refused: see
+     *  [isRegionArchive].
      *  Crash-safe: the import row is inserted `pending` before any file I/O and only flipped
      *  to `complete` after every tile is on disk — see [TerrainDatabase]. */
     /**
@@ -158,6 +159,12 @@ object DtedStore {
         displayName: String,
         onProgress: (Int) -> Unit = {},
     ): ImportResult {
+        // The name decides first. A file picker can give a zip with no name, or a name with
+        // no ".zip", so the first bytes are read then: a zip starts "PK", a tile "UHL1".
+        if (!isRegionArchive(displayName) && !isZipHeader(firstBytes(context, uri, 4))) {
+            AppLog.w(TAG, "refusing import \"$displayName\" — not a .zip")
+            return ImportResult(0, ZIP_ONLY_MESSAGE)
+        }
         val regionName = sanitizeRegionName(displayName.substringBeforeLast('.'))
         val dao = TerrainDatabase.get(context).terrainDao()
         val importId = dao.insertImport(
@@ -170,11 +177,7 @@ object DtedStore {
             )
         )
         val pool = dir(context)
-        val result = if (displayName.lowercase().endsWith(".zip")) {
-            importZip(context, uri, pool, onProgress)
-        } else {
-            importSingleFile(context, uri, displayName, pool)
-        }
+        val result = importZip(context, uri, pool, onProgress)
         if (result.tileNames.isEmpty()) {
             dao.deleteImportRow(importId) // don't leave an empty/failed region behind
             return ImportResult(0, result.error ?: "No DTED tiles found (.dt0 to .dt5)")
@@ -196,10 +199,10 @@ object DtedStore {
     /**
      * Resolves one tile file INSIDE the pool, or null if the name cannot be made safe.
      *
-     * The single-file path used to build `File(pool, displayName)` straight from the SAF display
-     * name. That name is chosen by whoever authored the file, and a `/` in it walks out of the
-     * pool — the zip path had always flattened separators, this one never did. Both paths share
-     * this now so they cannot drift apart again.
+     * A single-file import path (since removed, see [isRegionArchive]) built
+     * `File(pool, displayName)` straight from the SAF display name. That name is chosen by
+     * whoever authored the file, and a `/` in it walks out of the pool — the zip path had
+     * always flattened separators, that one never did. Every stored name goes through here.
      *
      * Flattening separators is also what produces the intended "w101/n45.dt2" -> "w101_n45.dt2"
      * behaviour the zip import documents. The canonical-path check afterwards is belt and
@@ -216,30 +219,57 @@ object DtedStore {
         return if (f.canonicalPath.startsWith(pool.canonicalPath + File.separator)) f else null
     }
 
-    /** True when the name ends in a DTED tile extension. The zip path has always filtered on
-     *  this; the single-file path used to accept anything at all. */
+    /** True when the name ends in a DTED tile extension: what a zip entry must be to be kept. */
     private fun isTileName(name: String): Boolean =
         name.substringAfterLast('.', "").lowercase() in TILE_EXTENSIONS
 
-    private fun importSingleFile(context: Context, uri: Uri, displayName: String, pool: File): ExtractResult {
-        return try {
-            if (!isTileName(displayName)) {
-                AppLog.w(TAG, "refusing non-tile import \"$displayName\" — not a .dt0 to .dt5")
-                return ExtractResult(emptyList(), "Not a DTED tile: $displayName")
+    /**
+     * A region is imported as ONE .zip and nothing else (design decision).
+     *
+     * ⚠ A LOOSE TILE WAS ACCEPTED UNTIL THEN, AND IT LOST DATA WITH NO SIGN OF IT. A region
+     * names each tile by latitude only ("n45.dt2") and keeps the longitude in the folder
+     * ("w101/"). The zip path stores "w101_n45.dt2"; a tile picked by itself has no folder, so
+     * every longitude's "n45.dt2" was stored under the same name and replaced the one before.
+     * A controller with a region imported tile by tile showed 15 regions in Pre-Flight and
+     * held 4 tiles. Nothing a pilot does by hand can put the longitude back, so the loose
+     * tile is refused and the message says what to pick instead.
+     */
+    // `internal` only so DtedStorePathTest can pin it.
+    internal fun isRegionArchive(displayName: String): Boolean =
+        displayName.trim().lowercase().endsWith(".zip")
+
+    /** True when [head] is the start of a zip archive (local file header, "PK" 3 4). */
+    internal fun isZipHeader(head: ByteArray): Boolean =
+        head.size >= 4 && head[0] == 'P'.code.toByte() && head[1] == 'K'.code.toByte() &&
+            head[2] == 3.toByte() && head[3] == 4.toByte()
+
+    /** The first [n] bytes of the picked document; fewer, or none, when it cannot be read. */
+    private fun firstBytes(context: Context, uri: Uri, n: Int): ByteArray = runCatching {
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            val buf = ByteArray(n)
+            var got = 0
+            while (got < n) {
+                val r = input.read(buf, got, n - got)
+                if (r < 0) break
+                got += r
             }
-            val dest = poolFile(pool, displayName)
-                ?: return ExtractResult(emptyList(), "Unusable file name: $displayName")
-            val copied = context.contentResolver.openInputStream(uri)?.use { input ->
-                writeTileAtomically(dest) { output -> copyAtMost(input, output, MAX_TILE_BYTES) }
-                true
-            } ?: false
-            if (!copied) return ExtractResult(emptyList(), "Failed to save $displayName")
-            ExtractResult(listOf(dest.name))
-        } catch (t: Throwable) {
-            AppLog.w(TAG, "DTED file import failed: ${t.message}")
-            ExtractResult(emptyList(), t.message)
+            buf.copyOf(got)
         }
+    }.getOrNull() ?: ByteArray(0)
+
+    /**
+     * True for a zip entry that is not a tile although its name ends like one. A zip made on a
+     * Mac holds a small "._n45.dt2" beside every "n45.dt2", in a "__MACOSX" folder: the Finder's
+     * own notes about the file. Kept, they doubled a region's file count and were refused one
+     * by one when the tiles were opened.
+     */
+    internal fun isJunkEntry(entryName: String): Boolean {
+        val parts = entryName.replace('\\', '/').split('/')
+        return parts.any { it == "__MACOSX" } || parts.last().startsWith("._")
     }
+
+    /** Shown after "Failed to import <name>: " on the Pre-Flight status line. */
+    internal const val ZIP_ONLY_MESSAGE = "pick the region's .zip file, not a single tile"
 
     /** Extracts every .dt0-.dt5 entry from the zip into the shared pool, flattening each
      *  entry's path ("w101/n45.dt2" -> "w101_n45.dt2") so same-named tiles from different
@@ -265,7 +295,7 @@ object DtedStore {
                 ZipInputStream(input).use { zip ->
                     var entry = zip.nextEntry
                     while (entry != null) {
-                        if (!entry.isDirectory && isTileName(entry.name)) {
+                        if (!entry.isDirectory && isTileName(entry.name) && !isJunkEntry(entry.name)) {
                             if (tileNames.size >= MAX_TILES_PER_IMPORT) {
                                 return ExtractResult(tileNames,
                                     "Stopped at $MAX_TILES_PER_IMPORT tiles — is this a DTED region?")
@@ -274,8 +304,7 @@ object DtedStore {
                                 return ExtractResult(tileNames,
                                     "Stopped: the controller is running out of storage")
                             }
-                            // Same resolver as the single-file path, so the two cannot
-                            // drift apart on what counts as a safe name again.
+                            // The one resolver for a stored tile name.
                             val dest = poolFile(pool, entry.name)
                             if (dest == null) {
                                 AppLog.w(TAG, "skipping zip entry with an unusable name: ${entry.name}")
@@ -286,7 +315,12 @@ object DtedStore {
                                     copyAtMost(zip, out, MAX_TILE_BYTES)
                                 }
                                 written += n
-                                tileNames.add(dest.name)
+                                // Two entries can flatten to one name ("w101/n45.dt2" and
+                                // "w101_n45.dt2"). The later one replaced the file, as between
+                                // zips; the name is listed once, or the region's rows refuse
+                                // the second and the whole import fails.
+                                if (dest.name !in tileNames) tileNames.add(dest.name)
+                                else AppLog.w(TAG, "zip entry stored over an earlier one: ${entry.name}")
                                 onProgress(tileNames.size)
                                 if (written > MAX_IMPORT_BYTES) {
                                     return ExtractResult(tileNames,

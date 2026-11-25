@@ -30,10 +30,10 @@ import com.taklite.util.AppLog
  *
  * ## No-fly zone stays on the banner (design decision)
  *
- * A fleet that routinely flies under an airspace exception might make a NO-FLY ZONE warning
- * log-only, because a red banner routinely correct to ignore teaches pilots to ignore red. **That
- * is not done here.** There is a field lesson pointing the other way:
- * "Cannot takeoff in a no-fly zone" was invisible through two flights, and `renderDiagnostics`
+ * An application could make a NO-FLY ZONE warning
+ * log-only, because a red banner that is often correct to ignore teaches pilots to ignore red. **That
+ * is not done here.** Hiding a no-fly-zone fault can leave a refused takeoff unexplained, and
+ * `renderDiagnostics`
  * was written specifically not to filter by severity because of it. DJI's no-fly-zone diagnostic
  * therefore flows through [onDiagnostics] like any other aircraft fault and is displayed.
  *

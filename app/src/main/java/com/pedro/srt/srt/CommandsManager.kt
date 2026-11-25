@@ -135,10 +135,20 @@ class CommandsManager {
     }
   }
 
+  /** DIAGNOSTIC (TAKPILOT2 CHANGE): re-send requests from the receiver, packets asked for, packets
+   *  found and re-sent. Asked-for minus re-sent is loss this end could not repair. */
+  @Volatile var ackCount = 0L
+  @Volatile var nakCount = 0L
+  @Volatile var nakPacketsAsked = 0L
+  @Volatile var nakPacketsResent = 0L
+
   @Throws(IOException::class)
   suspend fun reSendPackets(packetsLost: List<Int>, socket: SrtSocket?) {
     writeSync.withLock {
       val dataPackets = packetHandlingQueue.filter { packetsLost.contains(it.sequenceNumber) }
+      nakCount++
+      nakPacketsAsked += packetsLost.size
+      nakPacketsResent += dataPackets.size
       dataPackets.forEach { packet ->
         packet.messageNumber = messageNumber++
         packet.retransmitted = true
@@ -149,6 +159,7 @@ class CommandsManager {
   }
 
   suspend fun updateHandlingQueue(lastPacketSequence: Int) {
+    ackCount++
     writeSync.withLock {
       packetHandlingQueue.removeAll { it.sequenceNumber < lastPacketSequence }
     }

@@ -172,7 +172,7 @@ object AppLog {
      * file. Default **true**, unlike the obstacle filter.
      *
      * On by default because it is one line every 30 seconds and it is the watchdog for the
-     * failure that once OOM-killed the flight app in the air: a contact count that climbs across
+     * failure that once OOM-killed the flight app: a contact count that climbs across
      * a flight instead of oscillating. A diagnostic that is off when the rare fault happens has
      * missed the only chance to catch it. It is a toggle rather than always-on so a pilot
      * chasing something else can quieten the log.

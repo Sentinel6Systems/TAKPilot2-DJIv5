@@ -40,7 +40,7 @@ class TAKPilot2Application : Application() {
         TakMissionManager.init(this)
         // Same shape as the three above — preload() says "call once at app start" in its
         // own doc and nothing ever did. Without it the FAA cell table (tens of thousands of
-        // rows for a statewide pull) is read on the first HUD tick instead, i.e. on the main
+        // rows for a pull for a large area) is read on the first HUD tick instead, i.e. on the main
         // thread, stalling the flight screen for the length of the read. It warms on its own
         // worker and is safe when nothing has been downloaded.
         UasfmIndex.preload(this)

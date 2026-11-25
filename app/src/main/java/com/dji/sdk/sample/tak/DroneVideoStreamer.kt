@@ -291,6 +291,7 @@ class DroneVideoStreamer(
         fun setVideoInfo(sps: java.nio.ByteBuffer, pps: java.nio.ByteBuffer, vps: java.nio.ByteBuffer?)
         fun sendVideo(buffer: java.nio.ByteBuffer, info: MediaCodec.BufferInfo)
         val droppedVideoFrames: Long
+        val diag: String get() = ""
     }
 
     private class RtspPushClient(private val c: RtspClient) : PushClient {
@@ -313,6 +314,7 @@ class DroneVideoStreamer(
         override fun sendVideo(buffer: java.nio.ByteBuffer, info: MediaCodec.BufferInfo) =
             c.sendVideo(buffer, info)
         override val droppedVideoFrames: Long get() = c.droppedVideoFrames
+        override val diag: String get() = "  " + c.nakSummary
     }
 
     private var client: PushClient? = null
@@ -355,6 +357,8 @@ class DroneVideoStreamer(
     fun start(): Boolean {
         stopped = false
         paramsSet = false
+        StreamDump.armIfRequested(context,
+            if (VideoCodec.fromPref(config.codec).isHevc) "h265" else "h264")
 
         // ⚠ SRT carries the credentials inside the stream id, and the colon separates its
         // parts. A password with a colon produces a stream id the server reads wrongly.
@@ -438,6 +442,7 @@ class DroneVideoStreamer(
     }
 
     fun stop() {
+        StreamDump.close()
         if (stopped) return
         stopped = true
         isReconnecting = false
@@ -513,7 +518,7 @@ class DroneVideoStreamer(
         val wireN = wireSamples.getAndSet(0)
         val wire = if (wireN > 0) " wire=${wireBits / wireN / 1000}kbps" else ""
         AppLog.i(TAG, "link [${config.transport.label}]: ${kbps}kbps$wire  ${fps}fps  " +
-                "drops=${client?.droppedVideoFrames ?: 0}  frames=$frameCount")
+                "drops=${client?.droppedVideoFrames ?: 0}  frames=$frameCount${client?.diag ?: ""}")
 
         lastRateLogMs = now
         framesAtLastLog = frameCount
@@ -686,7 +691,7 @@ object VideoStreamerHolder {
         return DroneVideoStreamer.VideoConfig(
             host = host,
             streamId = streamId,
-            // ⚠ Keys must match what VideoServersActivity.mirrorActiveSlot WRITES — the one
+            // ⚠ Keys must match what VideoServersPanel.mirrorActiveSlot WRITES — the one
             // mirror, which names every plain video_* key in one place.
             //
             // The RTSP set is read whichever transport is selected — it is what the CoT

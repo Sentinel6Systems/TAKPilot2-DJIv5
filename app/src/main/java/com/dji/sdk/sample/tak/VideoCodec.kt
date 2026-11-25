@@ -43,10 +43,13 @@ enum class VideoCodec(val mime: String, val label: String) {
      * H.264 / AVC. The compatible choice — the safe default when the viewing clients are not
      * known in advance.
      *
-     * Asks for **Baseline**, not High. Baseline has no B-frames, and that matters here beyond
-     * compatibility: B-frames reorder output, which adds latency to a feed whose whole purpose is
-     * telling a pilot what is happening now, and they complicate the RTSP packetiser's
-     * timestamping. High profile would buy some compression efficiency and cost both.
+     * Asks for **High** profile with B-frames forbidden.
+     * Baseline was used before because it has no B-frames: they reorder output, which adds
+     * latency to a feed whose whole purpose is telling a pilot what is happening now, and they
+     * complicate the packetiser's timestamping. High only PERMITS a B-frame, and
+     * [EncoderConfig] sets KEY_MAX_B_FRAMES to 0, so none is made. What High adds is CABAC and
+     * the 8x8 transform: a better picture for the same bitrate. An encoder that refuses it
+     * falls down the variant ladder to its own default.
      */
     H264("video/avc", "H.264"),
 
@@ -68,12 +71,29 @@ enum class VideoCodec(val mime: String, val label: String) {
      */
     val profile: Int get() = when (this) {
         H265 -> MediaCodecInfo.CodecProfileLevel.HEVCProfileMain
-        H264 -> MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline
+        H264 -> MediaCodecInfo.CodecProfileLevel.AVCProfileHigh
     }
 
     val level: Int get() = when (this) {
         H265 -> MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel4
         H264 -> MediaCodecInfo.CodecProfileLevel.AVCLevel4
+    }
+
+    /**
+     * The level to ask for at a picture size. Level 4 holds up to about 1920x1088 in both
+     * codecs (H.264: 8192 macroblocks; H.265: 2,228,224 luma samples). The full 1920x1200
+     * screen is over both limits and needs Level 5 — asking for Level 4
+     * there is a wrong statement about the stream, and an encoder may refuse it.
+     */
+    fun levelFor(width: Int, height: Int): Int = when (this) {
+        H264 -> if (needsLevel5(width, height)) MediaCodecInfo.CodecProfileLevel.AVCLevel5 else level
+        H265 -> if (needsLevel5(width, height)) MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel5 else level
+    }
+
+    /** True when [width] x [height] is over what Level 4 holds in this codec. Pure. */
+    fun needsLevel5(width: Int, height: Int): Boolean = when (this) {
+        H264 -> ((width + 15) / 16) * ((height + 15) / 16) > 8192
+        H265 -> width.toLong() * height > 2_228_224L
     }
 
     /** The `video_codec` pref value. Derived, so a codec cannot be saved under a typo. */

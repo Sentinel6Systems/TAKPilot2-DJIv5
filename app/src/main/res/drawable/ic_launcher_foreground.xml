@@ -2,7 +2,7 @@
 <!-- Adaptive-icon FOREGROUND layer: the mark itself — a top-down quadcopter with an aiming
      reticle punched through the middle.
 
-     WHY THIS MARK. It has to survive being 32dp in an app drawer next to Autel Explorer, at a
+     WHY THIS MARK. It has to survive being 32dp in an app drawer next to other flight apps, at a
      glance, by someone about to fly. The X frame plus four rotor rings reads as "drone" with no
      text; the reticle says what this app is for, which is aiming at a point and putting a marker
      on it. Text was rejected outright — it is the first thing to dissolve at small sizes.

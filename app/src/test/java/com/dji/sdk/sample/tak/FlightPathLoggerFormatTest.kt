@@ -16,7 +16,7 @@ import org.junit.Test
 class FlightPathLoggerFormatTest {
 
     private fun point(
-        timeMs: Long = 1_754_580_000_000L,   // whole second, so the trip out and back is exact
+        timeMs: Long = 946_684_800_000L,   // whole second, so the trip out and back is exact
         lat: Double = 45.1234567, lon: Double = -100.1234567,
         msl: Double = 123.4, rel: Double = 45.6,
         speed: Double = 5.0, heading: Double = 270.0,
@@ -65,7 +65,7 @@ class FlightPathLoggerFormatTest {
 
     @Test
     fun gpxHoldsOneTrkptPerPointWithIsoTimes() {
-        val gpx = FlightPathLogger.gpxDocument(listOf(point(), point(timeMs = 1_754_580_001_000L)))
+        val gpx = FlightPathLogger.gpxDocument(listOf(point(), point(timeMs = 946_684_801_000L)))
         assertEquals(2, Regex("<trkpt ").findAll(gpx).count())
         assertEquals(2, Regex("<time>").findAll(gpx).count())
         assertTrue("<ele>123.4</ele>" in gpx)
@@ -106,15 +106,15 @@ class FlightPathLoggerFormatTest {
 
     @Test
     fun eventLineIsIsoUtcSpaceTextNewline() {
-        // 1_754_580_000_000 is a whole second: 2025-08-07T15:20:00Z.
-        assertEquals("2025-08-07T15:20:00Z emergency-broadcast started\n",
-            FlightPathLogger.eventLine(1_754_580_000_000L, "emergency-broadcast started"))
+        // 946_684_800_000 is a whole second: 2000-01-01T00:00:00Z.
+        assertEquals("2000-01-01T00:00:00Z emergency-broadcast started\n",
+            FlightPathLogger.eventLine(946_684_800_000L, "emergency-broadcast started"))
     }
 
     @Test
     fun eventLineHoldsExactlyOneNewlineAtTheEnd() {
         // The file is read one event per line; a break inside the text would split one event.
-        val line = FlightPathLogger.eventLine(1_754_580_000_000L, "emergency-broadcast cancelled")
+        val line = FlightPathLogger.eventLine(946_684_800_000L, "emergency-broadcast cancelled")
         assertEquals(1, line.count { it == '\n' })
         assertTrue(line.endsWith("\n"))
     }

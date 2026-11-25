@@ -428,4 +428,46 @@
         <item name="android:windowDrawsSystemBarBackgrounds">true</item>
         <item name="android:statusBarColor">@color/tp_bg_home</item>
     </style>
+
+    <!-- "Aircraft: 400 ft" under a Pre-Flight field: what the AIRCRAFT holds for that field.
+         TakConnectActivity sets the colour: green when it is the same as the field, amber
+         when it is different, grey when the aircraft did not answer. -->
+    <style name="pfAircraftValue">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:textSize">11sp</item>
+        <item name="android:textColor">@color/tp_text_tertiary</item>
+        <item name="android:paddingTop">3dp</item>
+        <item name="android:text">Aircraft: —</item>
+    </style>
+
+    <!-- One tile of the obstacle readout: a name and ON / OFF / Not available. -->
+    <style name="pfStateTile">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">match_parent</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:layout_marginStart">3dp</item>
+        <item name="android:layout_marginEnd">3dp</item>
+        <item name="android:padding">6dp</item>
+        <item name="android:gravity">center</item>
+        <item name="android:background">@color/tp_surface_field</item>
+        <item name="android:textSize">11sp</item>
+        <item name="android:textColor">@color/tp_text_secondary</item>
+    </style>
+
+    <!-- One item of the Pre-Flight left rail. TakConnectActivity sets the colours of the
+         selected item in code; these are the colours of an item that is not selected. -->
+    <style name="pfRailItem">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:minHeight">@dimen/preflight_rail_item_height</item>
+        <item name="android:gravity">center_vertical</item>
+        <item name="android:paddingStart">14dp</item>
+        <item name="android:paddingEnd">8dp</item>
+        <item name="android:textSize">@dimen/preflight_rail_text_size</item>
+        <item name="android:textColor">@color/tp_text_secondary</item>
+        <item name="android:clickable">true</item>
+        <item name="android:focusable">true</item>
+    </style>
+
 </resources>

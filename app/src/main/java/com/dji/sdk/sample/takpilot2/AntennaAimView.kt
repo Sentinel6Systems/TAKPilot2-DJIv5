@@ -36,6 +36,21 @@ class AntennaAimView @JvmOverloads constructor(
     // Flight-tuned HUD colours, resolved once per view from the token file rather than
     // written as literals here — see takpilot_colors.xml.
     private val ALIGNED_GREEN = ContextCompat.getColor(context, R.color.tp_state_go)
+    private val UNRELIABLE_RED = ContextCompat.getColor(context, R.color.tp_state_danger)
+
+    /**
+     * False paints the whole indicator RED: the compass of the controller is disturbed (a
+     * vehicle, steel near it) and the marker can be wrong by any amount (seen in flight:
+     * the marker showed "behind you" to a pilot who faced the aircraft from a car seat). Red
+     * replaces green too: an aligned marker from a bad compass is not aligned.
+     */
+    fun setCompassReliable(reliable: Boolean) {
+        if (reliable == compassReliable) return
+        compassReliable = reliable
+        invalidate()
+    }
+
+    private var compassReliable = true
 
     /**
      * Aircraft bearing relative to the controller's facing, -180..+180 (0 = dead ahead).
@@ -69,16 +84,18 @@ class AntennaAimView @JvmOverloads constructor(
     private var shownRelDeg: Double? = null
 
     private val dp = resources.displayMetrics.density
-    private val arcRadius = 40f * dp
-    private val markerR = 5f * dp
+    // HALF THE SIZE IT HAD (design decision): the radius and the marker were 40 and 5 dp.
+    // The lines keep three quarters of their width, or they would not show on the video.
+    private val arcRadius = 20f * dp
+    private val markerR = 2.5f * dp
 
     private val arcOutline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.BLACK; alpha = 160
-        style = Paint.Style.STROKE; strokeWidth = 4f * dp
+        style = Paint.Style.STROKE; strokeWidth = 3f * dp
     }
     private val arcLine = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
-        style = Paint.Style.STROKE; strokeWidth = 2f * dp
+        style = Paint.Style.STROKE; strokeWidth = 1.5f * dp
     }
     private val dotOutline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.BLACK; alpha = 160
@@ -87,11 +104,11 @@ class AntennaAimView @JvmOverloads constructor(
     private val markerFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
     private val markerStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
-        style = Paint.Style.STROKE; strokeWidth = 2f * dp
+        style = Paint.Style.STROKE; strokeWidth = 1.5f * dp
     }
     private val markerHalo = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.BLACK; alpha = 160
-        style = Paint.Style.STROKE; strokeWidth = 4.5f * dp
+        style = Paint.Style.STROKE; strokeWidth = 3.4f * dp
     }
     private val markerPath = Path()
 
@@ -112,12 +129,15 @@ class AntennaAimView @JvmOverloads constructor(
         // The semicircle, ends at the pilot's 9 and 3 o'clock. Sweep is screen-angle:
         // 180°..360° covers left-horizon over the top to right-horizon.
         val r = arcRadius
+        val base = if (compassReliable) Color.WHITE else UNRELIABLE_RED
+        arcLine.color = base
+        dotFill.color = base
         for (p in arrayOf(arcOutline, arcLine)) {
             canvas.drawArc(cx - r, cy - r, cx + r, cy + r, 180f, 180f, false, p)
         }
         // Pilot dot.
-        canvas.drawCircle(cx, cy, 3.5f * dp, dotOutline)
-        canvas.drawCircle(cx, cy, 2.5f * dp, dotFill)
+        canvas.drawCircle(cx, cy, 2.2f * dp, dotOutline)
+        canvas.drawCircle(cx, cy, 1.5f * dp, dotFill)
 
         // Aircraft marker. On-arc position clamps to the arc span; behind the pilot the
         // marker pins at the end and draws hollow (stroke only).
@@ -127,7 +147,11 @@ class AntennaAimView @JvmOverloads constructor(
         val mx = cx + (r * sin(a)).toFloat()
         val my = cy - (r * cos(a)).toFloat()
         val aligned = abs(rel) <= TAKPilot2GoFlightActivity.ANTENNA_ALIGNED_DEG
-        val tint = if (aligned) ALIGNED_GREEN else Color.WHITE
+        val tint = when {
+            !compassReliable -> UNRELIABLE_RED
+            aligned -> ALIGNED_GREEN
+            else -> Color.WHITE
+        }
         markerFill.color = tint
         markerStroke.color = tint
         // Triangle nose points outward along the pilot→aircraft direction, so the marker

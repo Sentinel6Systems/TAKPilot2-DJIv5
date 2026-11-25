@@ -23,8 +23,7 @@ import dji.v5.manager.interfaces.ICameraStreamManager
  * What this file owns:
  * - The surface lifecycle (register on available, re-register on size change, remove on
  *   destroy).
- * - [onFirstFrame], for the "NO VIDEO" cover — driven by the raw stream listener, which
- *   fires per encoded frame without touching the decode path.
+ * - [onFirstFrame], for the "NO VIDEO" cover — driven by the first frame the view shows.
  * - [onVideoRectChanged], the on-screen rectangle the video actually occupies after
  *   CENTER_INSIDE letterboxing — the AR overlay and crosshair align to it.
  * - [requestResync] — re-registers the surface, which is the whole reset behind Video
@@ -38,6 +37,10 @@ class FpvTextureView @JvmOverloads constructor(
     private companion object {
         const val TAG = "TP2Fpv"
         val CAMERA = ComponentIndexType.LEFT_OR_MAIN
+        const val SIZE_POLL_MS = 1000L
+        /** Polls with no answer before the 16:9 shape is assumed, so the overlays get a
+         *  rectangle on an aircraft that does not report its stream. */
+        const val SIZE_POLLS_BEFORE_FALLBACK = 3
     }
 
     /** Fired once when the first frame of a (re)started stream arrives. */
@@ -50,25 +53,36 @@ class FpvTextureView @JvmOverloads constructor(
     @Volatile private var streamW = 0
     @Volatile private var streamH = 0
     @Volatile private var sawFrame = false
+    private var lastSizePoll = 0L
+    private var sizePollsUnanswered = 0
+    private var shownLens = com.dji.sdk.sample.tak.TakBridgeHolder.activeLens
+    private val gapLog = VideoGapLog(context)
 
     private val streamManager: ICameraStreamManager
         get() = MediaDataCenter.getInstance().cameraStreamManager
 
     /**
-     * Raw encoded-stream listener: cheap per-frame signal carrying the stream dimensions.
-     * Used for first-frame detection and the letterbox rect; the pixels themselves go
-     * through the surface DJI renders into.
+     * ⚠ NO RECEIVE-STREAM LISTENER (found in a flight log). This view used
+     * `addReceiveStreamListener` only for the first frame and the stream's size. For that
+     * listener the SDK ran a hardware ENCODER inside this process for the whole flight:
+     * 1920x1080, 30 fps, 6.2 Mbit/s, started the moment the listener was added, beside the
+     * SDK's decoder and the LIVE encoder on the same video hardware. The first frame now
+     * comes from [onSurfaceTextureUpdated] and the size from `getAircraftStreamFrameInfo`,
+     * asked once each [SIZE_POLL_MS].
      */
-    private val receiveListener = ICameraStreamManager.ReceiveStreamListener { _, _, _, info ->
-        if (!sawFrame) {
-            sawFrame = true
-            AppLog.i(TAG, "first frame: ${info.width}x${info.height} ${info.mimeType}")
-            runCatching { onFirstFrame?.invoke() }
+    private fun pollStreamSize() {
+        val info = runCatching { streamManager.getAircraftStreamFrameInfo(CAMERA) }.getOrNull()
+        var w = info?.width ?: 0
+        var h = info?.height ?: 0
+        if (w <= 0 || h <= 0) {
+            if (streamW > 0 || ++sizePollsUnanswered < SIZE_POLLS_BEFORE_FALLBACK) return
+            AppLog.w(TAG, "the SDK gives no stream size — 1920x1080 assumed")
+            w = 1920; h = 1080
         }
-        if (info.width != streamW || info.height != streamH) {
-            streamW = info.width
-            streamH = info.height
-            post { recomputeVideoRect() }
+        if (w != streamW || h != streamH) {
+            streamW = w
+            streamH = h
+            recomputeVideoRect()
         }
     }
 
@@ -83,8 +97,8 @@ class FpvTextureView @JvmOverloads constructor(
         runCatching {
             streamManager.putCameraStreamSurface(
                 CAMERA, s, width, height, ICameraStreamManager.ScaleType.CENTER_INSIDE)
-            streamManager.addReceiveStreamListener(CAMERA, receiveListener)
         }.onFailure { AppLog.w(TAG, "camera stream registration failed: ${it.message}") }
+        gapLog.start()
     }
 
     override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
@@ -103,18 +117,38 @@ class FpvTextureView @JvmOverloads constructor(
         AppLog.i(TAG, "surface destroyed — removing from camera stream manager")
         runCatching {
             surface?.let { streamManager.removeCameraStreamSurface(it) }
-            streamManager.removeReceiveStreamListener(receiveListener)
         }
+        gapLog.stop()
         surface?.release()
         surface = null
         sawFrame = false
         return true
     }
 
-    override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+    /** One call for each frame shown, on the UI thread. Kept short: it runs 30 times a second. */
+    override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
+        gapLog.onFrameShown()
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastSizePoll >= SIZE_POLL_MS) {
+            lastSizePoll = now
+            pollStreamSize()
+        }
+        if (!sawFrame) {
+            sawFrame = true
+            AppLog.i(TAG, "first frame: ${streamW}x$streamH")
+            runCatching { onFirstFrame?.invoke() }
+        }
+        // The picture's shape follows the lens on an aircraft that sends its thermal picture
+        // inside a wider stream (see recomputeVideoRect), so a lens change recomputes.
+        val lens = com.dji.sdk.sample.tak.TakBridgeHolder.activeLens
+        if (lens != shownLens) {
+            shownLens = lens
+            recomputeVideoRect()
+        }
+    }
 
     /**
-     * Video Re-Sync: drop and re-register the surface and stream listener. In v5 the
+     * Video Re-Sync: drop and re-register the surface. In v5 the
      * decoder is DJI's; a fresh registration is the whole reset.
      */
     fun requestResync() {
@@ -123,10 +157,8 @@ class FpvTextureView @JvmOverloads constructor(
         sawFrame = false
         runCatching {
             streamManager.removeCameraStreamSurface(s)
-            streamManager.removeReceiveStreamListener(receiveListener)
             streamManager.putCameraStreamSurface(
                 CAMERA, s, width, height, ICameraStreamManager.ScaleType.CENTER_INSIDE)
-            streamManager.addReceiveStreamListener(CAMERA, receiveListener)
         }.onFailure { AppLog.w(TAG, "resync failed: ${it.message}") }
     }
 
@@ -169,7 +201,16 @@ class FpvTextureView @JvmOverloads constructor(
         // come from the same number that letterboxes the picture — otherwise the two disagree
         // about what the pilot is looking at. It changes with the lens: the thermal camera is
         // 640x512 (5:4), the visible one 16:9.
-        com.dji.sdk.sample.tak.TakBridgeHolder.setVideoAspect(videoAspect.toDouble())
+        //
+        // ⚠ THE PICTURE, NOT THE STREAM (measured in flight). The M30T sends its 5:4 thermal
+        // picture in the middle of a 16:9 stream. The lens covers the picture only, so the
+        // shape of the PICTURE goes to the FOV model, and the overlays get the picture's
+        // rectangle below. With the stream's shape a unit at the horizon was drawn 100 px
+        // above it. The texture transform still follows the stream: the bars are in it.
+        val pictureAspect = com.dji.sdk.sample.tak.activePictureAspect(
+            videoAspect.toDouble(), com.dji.sdk.sample.tak.TakBridgeHolder.activeLens,
+            com.dji.sdk.sample.tak.aircraft.ActiveAircraft.profile.thermalPictureAspect)
+        com.dji.sdk.sample.tak.TakBridgeHolder.setVideoAspect(pictureAspect)
         // FILL-CROP FOR A WIDER-THAN-THE-SCREEN PICTURE. The 16:9 stream fitted to this 16:10
         // panel's width leaves 120px = 48dp of no picture, parked at the top under the band.
         // The picture instead fills the HEIGHT and overflows the width by about 107px a side,
@@ -203,8 +244,7 @@ class FpvTextureView @JvmOverloads constructor(
         // No bottom-edge shift: nothing is letterboxed any more.
         val dy = 0f
 
-        // setTransform touches the view, thus it goes to the UI thread — this method also
-        // runs from the stream listener, which does not.
+        // setTransform touches the view, thus it goes to the UI thread.
         //
         // THE DIGITAL CROP composes here: a centred scale about the
         // rect's middle, on top of the letterbox translate. The camera only has gears
@@ -223,8 +263,17 @@ class FpvTextureView @JvmOverloads constructor(
             })
         }
 
-        AppLog.d(TAG, "video rect: $rect (stream ${streamW}x$streamH in view ${width}x$height," +
-            " fill x%.3f, %s)".format(fill, if (fill > 1.001f) "cropped at the sides" else "pillarboxed"))
-        runCatching { onVideoRectChanged?.invoke(rect) }
+        // The rectangle of the PICTURE inside the frame: the same centre and height, the
+        // picture's own width. The frame itself when the stream is the picture.
+        val picture = RectF(rect)
+        if (pictureAspect < videoAspect) {
+            val w = rect.height() * pictureAspect.toFloat()
+            picture.set(rect.centerX() - w / 2f, rect.top, rect.centerX() + w / 2f, rect.bottom)
+        }
+
+        AppLog.d(TAG, "video rect: $picture (stream ${streamW}x$streamH in view ${width}x$height," +
+            " picture aspect %.3f, fill x%.3f, %s)".format(pictureAspect, fill,
+                if (fill > 1.001f) "cropped at the sides" else "pillarboxed"))
+        runCatching { onVideoRectChanged?.invoke(picture) }
     }
 }

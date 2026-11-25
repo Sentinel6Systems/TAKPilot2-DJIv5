@@ -35,13 +35,13 @@ object Constants {
    * whole datagram and takes 28 bytes off for them; this code does not, so 1500 here means
    * 1360 on the wire — larger than an ordinary 1500-byte path allows, before any tunnel.
    *
-   * Measured from a controller to its media server: the path MTU was **1342 bytes** (1342
-   * passes with DF set, 1343 fails). The 1360-byte packets were refused by the local stack
+   * Measured from a controller to its media server: a real path MTU was below 1360.
+   * The 1360-byte packets were refused by the local stack
    * with EMSGSIZE, and because only a LARGE frame fills a datagram to seven TS packets, the
    * stream connected, ran, and then died on a keyframe.
    *
-   * 1172 leaves 170 bytes of margin on that path and stays under the worst MTU a cellular or
-   * VPN path realistically presents. The cost is one more packet per six: header overhead
+   * 1172 leaves margin on such a path and stays under the worst MTU a cellular or
+   * tunnelled path realistically presents. The cost is one more packet per six: header overhead
    * goes from 3.2% to 3.8%.
    */
   const val MTU = 1316

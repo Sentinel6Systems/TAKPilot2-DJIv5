@@ -8,7 +8,7 @@ import kotlin.math.atan
 import kotlin.math.tan
 
 /**
- * The numbers are from an Air 2S flight: a bearing-as-horizontal-angle mapping put markers at the
+ * The numbers are from a flight: a bearing-as-horizontal-angle mapping put markers at the
  * frame edge when the camera looked down and the aircraft yawed; the picture had them a third of
  * the way out.
  */
@@ -28,7 +28,7 @@ class ArProjectionTest {
         assertEquals(0.0, p.second, 1e-9)
     }
 
-    /** Hold 8 of the yaw test: 30.2° off the bearing, camera 55.4° down, target 54.7° down. The
+    /** A yaw test: 30.2° off the bearing, camera 55.4° down, target 54.7° down. The
      *  old mapping drew it at 30°; the frame had it at about 17°. */
     @Test
     fun lookingDownABearingOffsetShrinksInThePicture() {

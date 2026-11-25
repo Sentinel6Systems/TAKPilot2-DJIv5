@@ -23,7 +23,7 @@ import dji.v5.manager.KeyManager
  * know which speed they had. A fixed target is the whole point: the same selection gives the
  * same feel every time, whatever the last flight or the DJI app left behind.
  *
- * ⚠ THE VALUES ARE A STARTING POINT, NOT A MEASUREMENT. They began as a Mini 2's figures
+ * ⚠ THE VALUES ARE A STARTING POINT, NOT A MEASUREMENT. They were tuned on another aircraft
  * (whose gimbal reports 1..100) and both modes have since felt right on a Matrice 4TD. The
  * read-back line in Pre-Flight reports what the aircraft actually took, and that is the number
  * the next adjustment starts from. Two named constants, so they are easy to move.

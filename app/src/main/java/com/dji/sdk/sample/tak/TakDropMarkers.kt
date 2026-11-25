@@ -23,9 +23,9 @@ import org.json.JSONObject
 
 /**
  * Pilot-dropped MIL-STD-2525 pins, drawn on the MapLibre mini-map. The placement UX is
- * deliberately NOT the reference apps':
+ * deliberately NOT the usual one:
  *
- * Both references place a pin by tapping the map. This app's mini-map is locked by design
+ * Map applications usually place a pin by tapping the map. This app's mini-map is locked by design
  * — no pan, no zoom, 160dp — so tapping a specific spot on it is neither possible nor
  * precise. Instead the **camera crosshair is the cursor**: the pilot aims the aircraft, taps
  * the toolbar drop button, and the pin lands at [TakBridgeHolder.lookPoint] — the
@@ -62,9 +62,9 @@ object TakDropMarkers {
      *
      * Format is one letter and three digits, deliberately uniform so the labels read as a set
      * and stay short enough to sit under a map icon without crowding it, and clear of the
-     * `<callsign>-P<n>` auto-naming used by ordinary drops. The letter "H" is not used
-     * anywhere in the pool. THE POOL IS A SHARED CONTRACT — a name is only unique if every
-     * application that draws from it uses the same list.
+     * `<callsign>-P<n>` auto-naming used by ordinary drops.
+     * THE POOL IS A SHARED CONTRACT — a name is only unique if every
+     * user of the pool uses the same list.
      */
     private val QUICK_CALLSIGNS = listOf(
         "A101", "B102", "C103", "D104", "E105", "F106",

@@ -24,7 +24,7 @@ import com.dji.sdk.sample.R
  * **Forward is drawn here, deliberately.** A common argument omits a front indicator on the
  * reasoning that an obstacle dead ahead is already in the video. That holds for an aircraft
  * that senses six ways and still has five indicators left. An aircraft that senses forward,
- * backward, up and down and has NO lateral sensors (the Air 2S, for one) would be left with a
+ * backward, up and down and has NO lateral sensors (some airframes are so) would be left with a
  * blank display in the one direction it actually flies. Forward therefore gets a readout — a
  * captioned chevron pointing up-and-away, mirroring REAR, so the two read as a pair and neither
  * can be confused with the up/down arcs.

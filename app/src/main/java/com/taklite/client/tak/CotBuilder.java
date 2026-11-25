@@ -41,14 +41,29 @@ public class CotBuilder {
     //
     // 72 HOURS (design decision). This is how long a dropped marker survives on OTHER
     // people's screens before their client drops it, so it is an operational choice rather than
-    // a technical one: it has to outlast a multi-day callout without leaving last week's markers
-    // cluttering the picture. Raised from 14 hours, which did not survive an overnight.
+    // a technical one: it has to outlast a multi-day operation without leaving last week's markers
+    // cluttering the picture. Raised from 14 hours, which was too short.
     //
     // Re-sending a marker refreshes its stale time on every client that receives it, so a pin
     // that is still wanted can be kept alive indefinitely from the markers list.
     private static final long MARKER_STALE_DURATION_MS = 72 * 60 * 60 * 1000L; // 72 hours
 
     // Sensor point of interest — the ground point the drone camera is looking at.
+    //
+    // ⚠ THE STALE TIME IS THE ONLY THING THIS APPLICATION DOES TO MAKE THE SPI GO AWAY, AND
+    // THAT IS A DESIGN DECISION. A `t-x-d-d` delete, sent when the camera
+    // stopped having a look-point, was tried and removed: the controller
+    // does not tell the server to delete anything, and how long a point survives after it
+    // stops being refreshed is the receiving client's retention policy, not the aircraft's.
+    // An aircraft that reaches into every EUD on the net and removes a map item is a much
+    // larger hammer than the problem, and it is not ours to swing.
+    //
+    // What this class therefore owes a receiver is exactly two things, and both are pinned by
+    // SensorPointRetentionTest: a SHORT stale window, and NOTHING that asks for the point to
+    // be kept. There is no <archived/> here and there must never be one — see
+    // CotParser.isPersistentType, which is this application's own reader of that same flag.
+    // If a client still shows the point after it expires, that is the client's retention and
+    // it is settled there, not here.
     private static final String SENSOR_POINT_TYPE = "b-m-p-s-p-i";
     private static final long SENSOR_POINT_STALE_MS = 15000; // 15s — clears if the feed stops
 
@@ -70,10 +85,24 @@ public class CotBuilder {
      */
     // ⚠ THESE ARE THIS APPLICATION'S IDENTITY ON THE TAK NETWORK, and they are the one
     // airframe-specific thing in an otherwise airframe-neutral package. The test
-    // theDronePliIdentifiesThisAirframeAndNotAnother pins the values.
+    // theDronePliIdentifiesThisAirframeAndNotAnother pins the values. The MODEL
+    // follows the aircraft connected (ActiveAircraft sets it); "M4TD" is the default.
     private static final String VEHICLE_TYPE_TAG = "_DJIV5_";
     private static final String VEHICLE_TYPE = "DJIV5";
-    private static final String SENSOR_MODEL = "M4TD";
+
+    /**
+     * The aircraft MODEL in the {@code <sensor>} tag. The one part of the identity that can
+     * follow the aircraft connected: an application that flies more than one airframe type
+     * (DJI MSDKv5: Matrice 4 and M30) sets it from the airframe it detects. The
+     * value here is the one in use until it does, and an application with one airframe never
+     * calls the setter.
+     */
+    private static volatile String sensorModel = "M4TD";
+
+    /** Sets the {@code <sensor>} model. A null or blank name is refused, not sent. */
+    public static void setSensorModel(String model) {
+        if (model != null && !model.trim().isEmpty()) sensorModel = model;
+    }
 
     static {
         COT_DATE_FORMAT = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US);
@@ -288,7 +317,7 @@ public class CotBuilder {
             sb.append(" roll=\"0\"");
             sb.append(" range=\"").append((int) Math.round(sensorRange)).append("\"");
             sb.append(" azimuth=\"").append(sensorAzimuth).append("\"");
-            sb.append(" model=\"").append(SENSOR_MODEL).append("\"");
+            sb.append(" model=\"").append(escapeXml(sensorModel)).append("\"");
             sb.append(" fov=\"").append(sensorFov).append("\"");
             sb.append(" type=\"r-e\"");
             sb.append(" version=\"0.6\" />");
@@ -343,7 +372,7 @@ public class CotBuilder {
     /**
      * {@link #buildSensorPoint} with the point's height above the ELLIPSOID, or NaN when it is
      * not known. The SPI used to go out as hae="0" labelled altsrc="DTED0" — a fabricated
-     * height presented as terrain data, ~190 m low at the test site. Unknown now says so,
+     * height presented as terrain data, low by the whole ground elevation. Unknown now says so,
      * and a receiver puts the point on its own terrain.
      */
     public static String buildSensorPoint(String uid, String droneUid, String callsign,
@@ -610,7 +639,7 @@ public class CotBuilder {
      * self-consistent — our own {@link CotParser} reads exactly those two attributes — but no
      * client can build a player from it, so the marker arrived on ATAK/CloudTAK/TAKAware with no
      * play control and the stream never reached the video manager. Confirmed in flight: the
-     * url WAS on the wire (246 of 702 pilot PLIs carried it) and still nothing offered to
+     * url WAS on the wire (about a third of the pilot PLIs carried it) and still nothing offered to
      * play it.
      *
      * <p>The shape below is the one CloudTAK's CoT library (dfpc-coe/node-CoT) requires: a nested

@@ -56,7 +56,7 @@ object OperatorLocation {
      * position is worse than publishing nothing, because the marker REFRESHES — every push
      * resets its stale time, so a wrong position never ages off the team's map the way a
      * silence would. Ten minutes keeps the seed's actual purpose (a message before the first
-     * fix of THIS session) and rejects the depot-from-last-Tuesday case.
+     * fix of THIS session) and rejects a days-old fix from another place.
      */
     private const val MAX_SEED_AGE_MS = 10 * 60_000L
 

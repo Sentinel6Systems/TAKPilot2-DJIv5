@@ -1,18 +1,30 @@
 # TAKPilot2 — DJI MSDK v5
 
-A TAK flight interface for DJI Matrice 4 series aircraft, built on DJI Mobile SDK v5
-(5.18.0). It runs on the aircraft's remote controller and connects the flight to a TAK
+A TAK flight interface for DJI Matrice 4 series and M30 series aircraft, built on DJI
+Mobile SDK v5 (5.18.0). It runs on the aircraft's remote controller and connects the flight to a TAK
 network: the aircraft, the pilot and the camera's look-point appear on the team's map, the
 team's markers appear on the pilot's video, and the live video is published to a media
 server and advertised to TAK clients.
 
-Developed and flown on a Matrice 4TD with a DJI RC Plus 2.
+Developed and flown on a Matrice 4TD with a DJI RC Plus 2. Support for the M30 and M30T
+(DJI RC Plus) is new in the 2.6 releases and has much less flight time: test it with care.
+
+## Supported aircraft
+
+| Aircraft | Controller | Notes |
+|---|---|---|
+| Matrice 4 and 4D series | DJI RC Plus 2 | The reference aircraft; developed on the 4TD. |
+| M30, M30T | DJI RC Plus | Wide and tele cameras, two batteries, no vision-assist view. |
+
+The app reads the aircraft type when it connects and takes that aircraft's facts from one
+table (`tak/aircraft/`). The buttons and dials keep the same function on every aircraft. An
+aircraft that is not in the table shows as "Unknown aircraft".
 
 ## What it does
 
 - **TAK connection** with certificate enrolment, channel selection and a second,
-  optional "Elevated" account that alone receives the video link. A password-gated
-  **Basic / Elevated** application mode hides the second account and the broadcast
+  optional "Elevated" account that alone receives the video link. A
+  **Basic / Elevated** application mode, changed only after a confirmation, hides the second account and the broadcast
   controls on controllers that do not need them.
 - **Position reports**: the aircraft (with gimbal and sensor field-of-view), the pilot,
   and a sensor point of interest where the camera's crosshair meets the terrain.
@@ -21,13 +33,20 @@ Developed and flown on a Matrice 4TD with a DJI RC Plus 2.
   **Emergency Broadcast** control pushes the link to every channel for a bounded time.
 - **AR overlay**: TAK markers drawn on the video at their geographic position, using
   DTED terrain for ground contacts; crosshair marker drops; an accuracy cue.
-- **Terrain and airspace**: DTED tile import (levels 0–5) for the overlay and the
-  look-point; FAA UAS Facility Map ceilings on the mini-map.
+- **Antenna-aim arc**: shows where the aircraft is from the controller, and goes red when
+  the controller's compass is not reliable.
+- **Terrain and airspace**: DTED import (levels 0–5, one .zip for each region) for the
+  overlay and the look-point; FAA UAS Facility Map ceilings on the mini-map.
+- **Offline map**: with your own tile server set as the custom map, the map of a circle
+  around a point you choose is saved on the controller for use with no network.
 - **Flight tools**: a flight record (CSV/GPX), a warning banner in plain words, RTH
   with cancel, obstacle-sensing edge display, vision-assist camera views, camera and
   gimbal controls on the controller's buttons, an accessory panel for the AL1 light and
   AS1 speaker (including recorded voice messages and push-to-talk).
-- **Field Guide** in the app, written for the pilot; `tools/generate_field_guide_md.py`
+- **Pre-Flight** on one page: a rail at the left selects the group (aircraft, TAK, video,
+  map and terrain), and the aircraft group shows the values the aircraft holds.
+- **Field Guide** in the app, in tabs that follow Pre-Flight and the flight screen, written
+  for the pilot; `tools/generate_field_guide_md.py`
   prints it as Markdown from the source.
 
 ## What you need
@@ -89,11 +108,11 @@ included). minSdk 24, target/compile SDK 35, `arm64-v8a` only.
    release, installs it over ADB and confirms the version from the device.
 
 The CI workflow in `.github/workflows/build.yml` runs the unit tests, a release assembly
-and vital lint on every push.
+and lint on every push.
 
 ## Configuration in the app
 
-Everything else is set on the controller, in the app's Pre-Flight and TAK Server screens:
+Everything else is set on the controller, on the app's Pre-Flight page:
 the TAK server and enrolment, the media server(s), the video publish and advertisement
 protocols, the stream path, the aircraft callsign, the application mode, and the
 configuration locks. No server address, account or callsign is built into the source. A

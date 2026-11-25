@@ -96,7 +96,7 @@ class ScreenCaptureEncoder(
         targetW -= targetW % 2   // even dims for the encoder
         targetH -= targetH % 2
 
-        // VBR first, Baseline+Level4, with a fallback ladder — see EncoderConfig. The CBR this
+        // VBR first, High profile, level by picture size, with a fallback ladder — see EncoderConfig. The CBR this
         // used to ask for is what starves keyframes and produces the pulse stream viewers see.
         val configured = EncoderConfig.configure(
             targetW, targetH, profile.bitrateBps, profile.fps, I_FRAME_INTERVAL_S, TAG,
@@ -208,12 +208,16 @@ class ScreenCaptureEncoder(
                 val idx = enc.dequeueOutputBuffer(info, 100_000)
                 when {
                     idx == MediaCodec.INFO_TRY_AGAIN_LATER -> continue
-                    idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> continue
+                    idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        AppLog.i(TAG, "encoder output format: ${runCatching { enc.outputFormat }.getOrNull()}")
+                        continue
+                    }
                     idx >= 0 -> {
                         val outBuf = enc.getOutputBuffer(idx)
                         if (outBuf != null && info.size > 0) {
                             outBuf.position(info.offset)
                             outBuf.limit(info.offset + info.size)
+                            StreamDump.frame(outBuf, info)
                             if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) {
                                 handleCodecConfig(outBuf, info)
                             } else {
