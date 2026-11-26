@@ -324,5 +324,10 @@
     <dimen name="preflight_rail_width">132dp</dimen>
     <dimen name="preflight_rail_item_height">48dp</dimen>
     <dimen name="preflight_rail_text_size">14sp</dimen>
+    <!-- The Quick Controls buttons on Home (activity_takpilot2go_home.xml). -->
+    <dimen name="home_button_height">52dp</dimen>
+    <dimen name="preflight_rail_edge">2dp</dimen>
+    <!-- The bar at the start of the selected rail item. -->
+    <dimen name="preflight_rail_mark">4dp</dimen>
 
 </resources>

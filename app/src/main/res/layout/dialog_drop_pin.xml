@@ -44,7 +44,7 @@
         android:orientation="horizontal">
 
         <LinearLayout
-            android:id="@+id/dropPinFriendly"
+            android:id="@+id/dropPinUnknown"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
@@ -59,13 +59,13 @@
             <ImageView
                 android:layout_width="32dp"
                 android:layout_height="32dp"
-                android:src="@drawable/marker_friendly"
+                android:src="@drawable/marker_unknown"
                 android:contentDescription="@null" />
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
-                android:text="Friendly"
+                android:text="Unknown"
                 android:textColor="#FFFFFF"
                 android:textSize="12sp" />
         </LinearLayout>
@@ -98,6 +98,33 @@
         </LinearLayout>
 
         <LinearLayout
+            android:id="@+id/dropPinFriendly"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="vertical"
+            android:gravity="center"
+            android:clickable="true"
+            android:focusable="true"
+            android:background="?android:attr/selectableItemBackground"
+            android:layout_marginStart="2dp"
+            android:layout_marginEnd="2dp"
+            android:padding="6dp">
+            <ImageView
+                android:layout_width="32dp"
+                android:layout_height="32dp"
+                android:src="@drawable/marker_friendly"
+                android:contentDescription="@null" />
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:text="Friendly"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <LinearLayout
             android:id="@+id/dropPinNeutral"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
@@ -120,33 +147,6 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
                 android:text="Neutral"
-                android:textColor="#FFFFFF"
-                android:textSize="12sp" />
-        </LinearLayout>
-
-        <LinearLayout
-            android:id="@+id/dropPinUnknown"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:orientation="vertical"
-            android:gravity="center"
-            android:clickable="true"
-            android:focusable="true"
-            android:background="?android:attr/selectableItemBackground"
-            android:layout_marginStart="2dp"
-            android:layout_marginEnd="2dp"
-            android:padding="6dp">
-            <ImageView
-                android:layout_width="32dp"
-                android:layout_height="32dp"
-                android:src="@drawable/marker_unknown"
-                android:contentDescription="@null" />
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="2dp"
-                android:text="Unknown"
                 android:textColor="#FFFFFF"
                 android:textSize="12sp" />
         </LinearLayout>

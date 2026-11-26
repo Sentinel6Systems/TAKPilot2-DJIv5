@@ -109,11 +109,17 @@
         <!-- Quick Controls -->
         <LinearLayout style="@style/homeCard">
             <TextView style="@style/homeCardTitle" android:text="Quick Controls" />
+            <!-- TALLER BUTTONS (design decision).
+                 They were the card kit's 36dp, under the 48dp touch guideline, on a screen used
+                 in gloves. 52dp each takes 80dp of the about 90dp that was free under STOP/QUIT
+                 (measured on the RC Plus). Re-measure on the device after any row
+                 is added: the ScrollView catches an overflow, but STOP/QUIT must not need it. -->
             <Button
                 android:id="@+id/homeTakSetup"
                 style="@style/TakButton.Primary"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:minHeight="@dimen/home_button_height"
                 android:layout_marginTop="6dp"
                 android:text="Pre-Flight Setup" />
             <Button
@@ -121,6 +127,7 @@
                 style="@style/TakButton.Info"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:minHeight="@dimen/home_button_height"
                 android:layout_marginTop="4dp"
                 android:text="Field Guide" />
             <Button
@@ -128,6 +135,7 @@
                 style="@style/TakButton.Neutral"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:minHeight="@dimen/home_button_height"
                 android:layout_marginTop="4dp"
                 android:text="Data Sync" />
             <Button
@@ -135,6 +143,7 @@
                 style="@style/TakButton.Neutral"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:minHeight="@dimen/home_button_height"
                 android:layout_marginTop="4dp"
                 android:text="Debug Log" />
 
@@ -155,6 +164,7 @@
                 style="@style/TakButton.Danger"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:minHeight="@dimen/home_button_height"
                 android:layout_marginTop="10dp"
                 android:text="STOP / QUIT" />
         </LinearLayout>

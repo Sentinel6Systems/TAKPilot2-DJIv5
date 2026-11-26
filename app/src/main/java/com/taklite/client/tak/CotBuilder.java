@@ -93,7 +93,7 @@ public class CotBuilder {
     /**
      * The aircraft MODEL in the {@code <sensor>} tag. The one part of the identity that can
      * follow the aircraft connected: an application that flies more than one airframe type
-     * (DJI MSDKv5: Matrice 4 and M30) sets it from the airframe it detects. The
+     * sets it from the airframe it detects. The
      * value here is the one in use until it does, and an application with one airframe never
      * calls the setter.
      */

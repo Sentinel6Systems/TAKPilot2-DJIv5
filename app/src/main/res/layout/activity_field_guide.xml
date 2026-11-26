@@ -17,7 +17,7 @@
     <ScrollView
         android:layout_width="@dimen/preflight_rail_width"
         android:layout_height="match_parent"
-        android:background="@color/tp_surface_card">
+        android:background="@color/tp_rail_bg">
 
         <LinearLayout
             android:id="@+id/fieldGuideRail"
@@ -25,6 +25,12 @@
             android:layout_height="wrap_content"
             android:orientation="vertical" />
     </ScrollView>
+
+    <!-- The edge of the rail, so the rail does not read as part of the page. -->
+    <View
+        android:layout_width="@dimen/preflight_rail_edge"
+        android:layout_height="match_parent"
+        android:background="@color/tp_rail_edge" />
 
     <ScrollView
         android:id="@+id/fieldGuideScroll"

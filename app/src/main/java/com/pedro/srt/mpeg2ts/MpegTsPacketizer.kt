@@ -84,8 +84,8 @@ class MpegTsPacketizer(private val psiManager: PsiManager) {
           // header are already written, so that branch put the stuffing INSIDE the payload,
           // in front of the frame, and set a bit in the last PTS byte. Every frame under 162
           // bytes went out corrupt; the receiver lost it and every frame after it up to the next
-          // keyframe (H.265: green or grey picture; H.264: a smeared picture). Measured on the
-          // M30's controller, whose encoder makes many 60-byte frames: 337 of 1258.
+          // keyframe (H.265: green or grey picture; H.264: a smeared picture). Some encoders
+          // make many frames that small.
           val firstRoom = packetSize - 4 - AdaptationField(pcr = pcr).getSize() - Pes.HEADER_LENGTH
           val firstStuffing = (firstRoom - data.remaining()).coerceAtLeast(0)
           val adaptationField = AdaptationField(

@@ -37,8 +37,8 @@ android {
         minSdkVersion Integer.parseInt(project.ANDROID_MIN_SDK_VERSION)
         targetSdkVersion Integer.parseInt(project.ANDROID_TARGET_SDK_VERSION)
         // Bump versionCode on every build that goes on a device; tools/install.sh does it.
-        versionCode 237
-        versionName "2.6.2"
+        versionCode 245
+        versionName "2.6.4"
         buildConfigField "String", "BUILD_TIME",
                 "\"${new Date().format('yyyy-MM-dd HH:mm', TimeZone.getTimeZone('UTC'))} UTC\""
         manifestPlaceholders["API_KEY"] = djiApiKey

@@ -17,6 +17,7 @@ enum class GuideTab(val label: String, val group: String?) {
     START("Start", null),
 
     AIRCRAFT("Aircraft", SETUP),
+    MEMORY_CARD("Memory Card", SETUP),
     TAK("TAK", SETUP),
     VIDEO("Video", SETUP),
     MAP_DATA("Map Data", SETUP),

@@ -99,8 +99,8 @@ class CrosshairView @JvmOverloads constructor(
     /** Tap inside the reticle — quick-drop a marker at the look point. Set by the flight screen. */
     var onReticleTap: (() -> Unit)? = null
 
-    /** Long-press inside the reticle — drop a NEW stationary Unknown marker at the look point.
-     *  This is NOT the quick marker: see the flight screen's onUnknownMarkerAction. */
+    /** Long-press inside the reticle — drop a NEW stationary marker of the type the pilot picks.
+     *  This is NOT the quick marker: see the flight screen's onStaticMarkerAction. */
     var onReticleLongPress: (() -> Unit)? = null
 
     private val gesture = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {

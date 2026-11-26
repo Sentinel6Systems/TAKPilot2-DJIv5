@@ -99,13 +99,19 @@ object TakDropMarkers {
             return name
         }
 
+    /**
+     * The declaration order is the order of every type list on the flight screen (design
+     * decision): Unknown first, because it was the static marker's only type
+     * before the list. A saved pin stores [id], never the position, thus the order can change.
+     * The Drop dialog's chips (dialog_drop_pin.xml) are laid out in the same order by hand.
+     */
     enum class Affiliation(val id: String, val label: String, val res: Int) {
         // `id` is what CotBuilder.buildMarker switches on to pick the CoT type — these four
-        // strings map to a-f-G / a-h-G / a-n-G / a-u-G. Don't rename them casually.
-        FRIENDLY("Friendly", "Friendly", R.drawable.marker_friendly),
-        HOSTILE("Hostile", "Hostile", R.drawable.marker_hostile),
-        NEUTRAL("Neutral", "Neutral", R.drawable.marker_neutral),
+        // strings map to a-u-G / a-h-G / a-f-G / a-n-G. Don't rename them casually.
         UNKNOWN("Unknown", "Unknown", R.drawable.marker_unknown),
+        HOSTILE("Hostile", "Hostile", R.drawable.marker_hostile),
+        FRIENDLY("Friendly", "Friendly", R.drawable.marker_friendly),
+        NEUTRAL("Neutral", "Neutral", R.drawable.marker_neutral),
     }
 
     private class Pin(

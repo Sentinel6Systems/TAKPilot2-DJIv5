@@ -187,6 +187,7 @@ class FieldGuideActivity : AppCompatActivity() {
     private fun buildTab(tab: GuideTab) = when (tab) {
         GuideTab.START -> tabStart()
         GuideTab.AIRCRAFT -> tabAircraft()
+        GuideTab.MEMORY_CARD -> tabMemoryCard()
         GuideTab.TAK -> tabTak()
         GuideTab.VIDEO -> tabVideo()
         GuideTab.MAP_DATA -> tabMapData()
@@ -271,19 +272,6 @@ class FieldGuideActivity : AppCompatActivity() {
             "the other type. Stick mode is a setting of the controller, so it is the same " +
             "for all types.")
 
-        sub("Memory Card")
-        body("This shows the memory card in the aircraft and its free space. To erase the " +
-            "card:")
-        steps(
-            "Land the aircraft.",
-            "Stop the recording.",
-            "Touch Format Card.",
-            "Read the message, then confirm.",
-        )
-        body("Format Card erases all data on the card.")
-        body("If you cannot touch Format Card, the line below the button gives the cause, " +
-            "for example \"No card\".")
-
         sub("Aircraft Settings")
         bullet("Max altitude (ft): the highest altitude that the aircraft flies.")
         bullet("Max distance (ft): the aircraft stops at this distance and holds. It does " +
@@ -334,6 +322,23 @@ class FieldGuideActivity : AppCompatActivity() {
         )
         body("The app also sends the settings each time the aircraft connects. It sends " +
             "Stick mode only when you touch Apply.")
+    }
+
+    // ---------------------------------------------------------------- Setup: Memory Card
+
+    private fun tabMemoryCard() {
+        body("Pre-Flight Setup > Memory Card.")
+        body("This shows the memory card in the aircraft and its free space. To erase the " +
+            "card:")
+        steps(
+            "Land the aircraft.",
+            "Stop the recording.",
+            "Touch Format Card.",
+            "Read the message, then confirm.",
+        )
+        body("Format Card erases all data on the card.")
+        body("If you cannot touch Format Card, the line below the button gives the cause, " +
+            "for example \"No card\".")
     }
 
     // ---------------------------------------------------------------- Setup: TAK
@@ -839,8 +844,10 @@ class FieldGuideActivity : AppCompatActivity() {
         entry(
             emptyList(),
             "Static Marker",
-            "Touch and hold the crosshair. The app puts a static marker of the type " +
-                "Unknown. This marker does not move. A second touch and hold puts a second " +
+            "Touch and hold the crosshair, then select the type: Unknown, Hostile, " +
+                "Friendly or Neutral. The app puts a static marker where the crosshair was " +
+                "when you started to hold, and sends it. Cancel puts no marker. This marker " +
+                "does not move. A second touch and hold puts a second " +
                 "marker. The name is the callsign of the aircraft and a number, for example " +
                 "UAS-ALPHA-P7.\n\n" +
                 "Use it to keep a record of a position.",
@@ -915,7 +922,7 @@ class FieldGuideActivity : AppCompatActivity() {
         sub("Buttons and Dials")
         table(
             "Control | Function",
-            "L1 | Press: the quick marker. Press and hold: a new static marker.",
+            "L1 | Press: the quick marker. Press and hold: a new static marker (select the type).",
             "L2 | Opens and closes the accessory panel. No button on the screen does this.",
             "L3 | Changes between the usual camera and the thermal camera.",
             "C1 | The same as L3.",

@@ -12,8 +12,9 @@ import com.dji.sdk.sample.R
  * each touch.
  */
 fun TextView.markRailItem(selected: Boolean) {
-    setBackgroundColor(ContextCompat.getColor(context.applicationContext,
-        if (selected) R.color.tp_surface_field else android.R.color.transparent))
+    if (selected) setBackgroundResource(R.drawable.bg_rail_item_selected)
+    else setBackgroundColor(ContextCompat.getColor(context.applicationContext,
+        android.R.color.transparent))
     setTextColor(ContextCompat.getColor(context.applicationContext,
         if (selected) R.color.tp_text_primary else R.color.tp_text_secondary))
     setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)

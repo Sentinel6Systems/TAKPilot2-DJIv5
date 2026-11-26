@@ -495,9 +495,9 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
         val crosshair = findViewById<CrosshairView>(R.id.flightCrosshair)
         crosshairView = crosshair
         // The reticle itself is the control. Tap re-aims (or places) the ONE quick marker;
-        // long-press drops a NEW stationary Unknown marker.
+        // long-press drops a NEW stationary marker of the type the pilot picks.
         crosshair.onReticleTap = { onQuickDropTapped() }
-        crosshair.onReticleLongPress = { onUnknownMarkerAction() }
+        crosshair.onReticleLongPress = { onStaticMarkerAction("long-press: reticle") }
         arOverlay = findViewById(R.id.flightArOverlay)
         // Both consume the same video rectangle: the AR projection has to agree with the
         // crosshair about where the centre of the image is, or a marker dropped at the
@@ -1590,7 +1590,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
      * THE CONTROLLER'S L BUTTONS:
      *
      *   L1 tap  — the quick (dynamic) marker: same function as touching the crosshair.
-     *   L1 hold — a static Unknown marker: same function as holding the crosshair.
+     *   L1 hold — a static marker of the type the pilot picks: same function as holding the crosshair.
      *   L2      — the accessory panel: the AL1 light and the AS1 speaker.
      *   L3      — thermal on/off: same function as the IR pill.
      *   R1      — push-to-talk: same function as HOLD TO TALK in the accessory panel.
@@ -1686,8 +1686,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
 
     override fun onKeyLongPress(keyCode: Int, event: android.view.KeyEvent): Boolean {
         if (keyCode == android.view.KeyEvent.KEYCODE_F1) {
-            AppLog.i(TAG, "controller button L1 held — static marker")
-            onUnknownMarkerAction()
+            onStaticMarkerAction("controller button L1 held")
             return true
         }
         return super.onKeyLongPress(keyCode, event)
@@ -2444,7 +2443,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
      * The split that replaced it is NOT the same split, and this note is here so nobody removes
      * the new one for the old reason. Two different KINDS of marker, one verb each:
      *   SHORT — this function. The one quick marker, re-aimed at whatever the camera looks at.
-     *   LONG  — [onUnknownMarkerAction]. A NEW stationary Unknown marker, numbered, that stays.
+     *   LONG  — [onStaticMarkerAction]. A NEW stationary marker, numbered, that stays.
      * Neither gesture refuses, they give different results, and both are useful.
      */
     private fun onQuickDropTapped() {
@@ -2467,33 +2466,45 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
     }
 
     /**
-     * Long-press the reticle — drop a NEW stationary marker of the type Unknown at the look
-     * point, and send it immediately.
+     * Long-press the reticle, or L1 held — drop a NEW stationary marker at the look point: the
+     * pilot picks the type, then it is sent immediately.
      *
-     * This is a SHORTCUT for the toolbar marker button plus "Unknown" in the type list, and
-     * nothing more. The same name from the same shared counter, the same entry in the markers
-     * list, the same re-broadcast. It is NOT the quick marker: it stays where it is put, and a
-     * second long press makes a second marker.
+     * The same name from the same shared counter as the toolbar marker button, the same entry in
+     * the markers list, the same re-broadcast. It is NOT the quick marker: it stays where it is
+     * put, and a second long press makes a second marker.
      *
-     * It sends with no Send / Do not Send question. This gesture is for the moment when the
-     * pilot cannot give a dialog any attention; the toolbar button keeps the full flow.
+     * The type list opens first (design decision). This gesture used to place an Unknown
+     * marker with no list.
+     *
+     * ⚠ THE POSITION IS THE ONE AT THE PRESS, NOT THE ONE AT THE CHOICE. The pilot holds the
+     * crosshair on the thing to mark; while the list is open the aircraft and the gimbal keep
+     * moving. The gate is checked at the press only, for the same reason: the point it passed is
+     * the point that is placed.
+     *
+     * It sends with no other question; the toolbar button keeps its Drop dialog. Cancel places
+     * nothing and uses no number from the counter.
+     *
+     * @param source only for the log, so a press can be traced back to the control that sent it.
      */
-    private fun onUnknownMarkerAction() {
-        AppLog.v(TAG, "long-press: reticle (Unknown marker)")
+    private fun onStaticMarkerAction(source: String) {
+        AppLog.v(TAG, "$source: static marker")
         if (aimTooPoorToDrop()) { refuseDropForAim(); return }
         val look = TakBridgeHolder.lookPoint()
         if (look == null) {
-            AppLog.w(TAG, "Unknown marker refused — no look point (GPS/gimbal not ready)")
+            AppLog.w(TAG, "static marker refused — no look point (GPS/gimbal not ready)")
             showNotice("Cannot place the marker. Wait for GPS and the gimbal.", refused = true)
             return
         }
         val (lat, lon, elev) = look
-        // Take the auto name first and hand it straight back, the same way the drop-pin dialog
-        // does: placeAt consumes the counter only when the name it gets is the one it offered,
-        // so a custom name never leaves a gap in the numbering.
-        val name = TakDropMarkers.nextAutoName()
-        TakDropMarkers.placeAt(TakDropMarkers.Affiliation.UNKNOWN, lat, lon, elev, name)
-        showNotice("$name dropped")
+        pickAffiliationThen("Marker Type") { aff ->
+            // Take the auto name first and hand it straight back, the same way the drop-pin
+            // dialog does: placeAt consumes the counter only when the name it gets is the one
+            // it offered, so a custom name never leaves a gap in the numbering. Both happen
+            // after the choice, thus Cancel uses no number.
+            val name = TakDropMarkers.nextAutoName()
+            TakDropMarkers.placeAt(aff, lat, lon, elev, name)
+            showNotice("$name dropped")
+        }
     }
 
     private fun onDropPinTapped() {
@@ -2661,6 +2672,10 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
         val themed = android.view.ContextThemeWrapper(this, R.style.TakDialogTheme)
         val view = android.view.LayoutInflater.from(themed)
             .inflate(R.layout.dialog_markers, null)
+        // Half the screen for the rows; more markers scroll inside it, and the buttons below
+        // and the dialog's own Clear All / Close always show in full.
+        view.findViewById<MaxHeightScrollView>(R.id.markersScroll).maxHeightPx =
+            resources.displayMetrics.heightPixels / 2
         val container = view.findViewById<LinearLayout>(R.id.markersContainer)
         val empty = view.findViewById<TextView>(R.id.markersEmpty)
         val resendButton = view.findViewById<android.widget.Button>(R.id.markersResendButton)
@@ -2865,16 +2880,28 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
     }
 
     private fun onChangeTypeTapped(pin: TakDropMarkers.PinInfo) {
+        pickAffiliationThen("Change Type") { aff ->
+            AppLog.i(TAG, "marker retype: ${pin.key} -> ${aff.label}")
+            TakDropMarkers.changeType(pin.key, aff)
+        }
+    }
+
+    /**
+     * The one type list: the four types in [TakDropMarkers.Affiliation] order (Unknown first),
+     * then [then] with the choice. Change Type and the static marker both use it. Cancel calls
+     * nothing.
+     */
+    private fun pickAffiliationThen(title: String, then: (TakDropMarkers.Affiliation) -> Unit) {
         val affiliations = TakDropMarkers.Affiliation.values()
         val adapter = IconListAdapter(this)
         adapter.setRows(affiliations.map { IconListAdapter.Row(it.label, it.res, pin = null) })
         AlertDialog.Builder(this, R.style.TakDialogTheme)
-            .setTitle("Change Type")
+            .setTitle(title)
             .setAdapter(adapter) { _, index ->
-                AppLog.i(TAG, "marker retype: ${pin.key} -> ${affiliations[index].label}")
-                TakDropMarkers.changeType(pin.key, affiliations[index])
+                AppLog.v(TAG, "$title: ${affiliations[index].label} chosen")
+                then(affiliations[index])
             }
-            .setNegativeButton("Cancel", null)
+            .setNegativeButton("Cancel") { _, _ -> AppLog.v(TAG, "$title: cancelled") }
             .show()
     }
 

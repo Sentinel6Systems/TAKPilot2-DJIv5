@@ -128,6 +128,7 @@ class TakConnectActivity : AppCompatActivity() {
      */
     private val railTabs = listOf(
         R.id.pfRailAircraft to R.id.pfTabAircraft,
+        R.id.pfRailMemoryCard to R.id.pfTabMemoryCard,
         R.id.pfRailTak to R.id.pfTabTak,
         R.id.pfRailVideo to R.id.pfTabVideo,
         R.id.pfRailMapData to R.id.pfTabMapData,
