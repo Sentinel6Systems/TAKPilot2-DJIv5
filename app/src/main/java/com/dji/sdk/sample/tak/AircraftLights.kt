@@ -64,6 +64,29 @@ object AircraftLights {
     var beaconOn: Boolean? = null
         private set
 
+    /** Main-thread poster for [refresh]'s callback. One for the object, not one per read. */
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+
+    /**
+     * Joins TWO SDK completions and runs [onBoth] once, after both have answered.
+     *
+     * One flag PER SLOT, not a countdown: this SDK fires some completions twice, and a counter
+     * would let a doubled first answer stand in for the second. `fired` makes the tail
+     * one-shot. Shared by [refresh] and [setBeacon], which used to carry a copy each.
+     */
+    private class TwoWayJoin(private val onBoth: () -> Unit) {
+        private val first = java.util.concurrent.atomic.AtomicBoolean(false)
+        private val second = java.util.concurrent.atomic.AtomicBoolean(false)
+        private val fired = java.util.concurrent.atomic.AtomicBoolean(false)
+        fun firstDone() { first.set(true); fire() }
+        fun secondDone() { second.set(true); fire() }
+        private fun fire() {
+            if (!first.get() || !second.get()) return
+            if (!fired.compareAndSet(false, true)) return
+            onBoth()
+        }
+    }
+
     private val ledsKey: DJIKey<LEDsSettings>
         get() = KeyTools.createKey(FlightControllerKey.KeyLEDsSettings)
 
@@ -100,13 +123,7 @@ object AircraftLights {
         // Answer once: the two getters answer on SDK threads and this SDK fires some
         // completions twice, so the join flags are atomic (plain `var`s had no cross-thread
         // visibility guarantee) and `fired` makes the tail one-shot.
-        val ledsDone = java.util.concurrent.atomic.AtomicBoolean(false)
-        val battDone = java.util.concurrent.atomic.AtomicBoolean(false)
-        val fired = java.util.concurrent.atomic.AtomicBoolean(false)
-        val main = android.os.Handler(android.os.Looper.getMainLooper())
-        fun finish() {
-            if (!ledsDone.get() || !battDone.get()) return
-            if (!fired.compareAndSet(false, true)) return
+        val join = TwoWayJoin {
             val leds = lastLeds
             val motors = listOfNotNull(
                 leds?.frontLEDsOn, leds?.rearLEDsOn, leds?.statusIndicatorLEDsOn,
@@ -125,12 +142,12 @@ object AircraftLights {
             object : CommonCallbacks.CompletionCallbackWithParam<LEDsSettings> {
                 override fun onSuccess(value: LEDsSettings?) {
                     if (value != null) lastLeds = value
-                    ledsDone.set(true); finish()
+                    join.firstDone()
                 }
 
                 override fun onFailure(error: IDJIError) {
                     AppLog.v(TAG, "LEDs read failed: ${error.description()}")
-                    ledsDone.set(true); finish()
+                    join.firstDone()
                 }
             })
 
@@ -138,11 +155,11 @@ object AircraftLights {
             object : CommonCallbacks.CompletionCallbackWithParam<BatteryLedsInfo> {
                 override fun onSuccess(value: BatteryLedsInfo?) {
                     if (value != null) lastBatteryLed = value.batteryLed
-                    battDone.set(true); finish()
+                    join.secondDone()
                 }
 
                 override fun onFailure(error: IDJIError) {
-                    battDone.set(true); finish()
+                    join.secondDone()
                 }
             })
     }
@@ -193,12 +210,7 @@ object AircraftLights {
         // but it does run a second read-back and deliver a second onResult — and the caller
         // turns onResult into a Toast, so a racing pair could show the pilot two contradictory
         // answers about the beacon, which is worse than either answer alone.
-        val ledsDone = java.util.concurrent.atomic.AtomicBoolean(false)
-        val battDone = java.util.concurrent.atomic.AtomicBoolean(false)
-        val fired = java.util.concurrent.atomic.AtomicBoolean(false)
-        fun finish() {
-            if (!ledsDone.get() || !battDone.get()) return
-            if (!fired.compareAndSet(false, true)) return
+        val join = TwoWayJoin {
             // The read-back is the answer, not the callbacks. Either write can be refused
             // while the other succeeds, which would leave the two halves disagreeing.
             refresh { onResult(beaconOn == on) }
@@ -208,12 +220,12 @@ object AircraftLights {
             object : CommonCallbacks.CompletionCallback {
                 override fun onSuccess() {
                     AppLog.i(TAG, "KeyLEDsSettings(beacon=$on): OK")
-                    ledsDone.set(true); finish()
+                    join.firstDone()
                 }
 
                 override fun onFailure(error: IDJIError) {
                     AppLog.w(TAG, "KeyLEDsSettings(beacon) refused: ${error.description()}")
-                    ledsDone.set(true); finish()
+                    join.firstDone()
                 }
             })
 
@@ -225,12 +237,12 @@ object AircraftLights {
             object : CommonCallbacks.CompletionCallback {
                 override fun onSuccess() {
                     AppLog.i(TAG, "KeyBatteryLEDsEnabled(aircraftLed=$on): OK")
-                    battDone.set(true); finish()
+                    join.secondDone()
                 }
 
                 override fun onFailure(error: IDJIError) {
                     AppLog.w(TAG, "KeyBatteryLEDsEnabled refused: ${error.description()}")
-                    battDone.set(true); finish()
+                    join.secondDone()
                 }
             })
     }

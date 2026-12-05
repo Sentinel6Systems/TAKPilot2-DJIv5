@@ -83,10 +83,16 @@ object DtedStore {
     /** Every tile file in the shared pool — flat, for [DtedIndex]'s elevation lookups (which
      *  don't care which region a tile came from, only where on Earth it is). Also sweeps any
      *  `pending` import row left behind by a crashed/interrupted import (see [TerrainDatabase]
-     *  doc) — its partially-extracted files, if any, are harmless unreferenced leftovers. */
+     *  doc) — its partially-extracted files, if any, are harmless unreferenced leftovers.
+     *
+     *  ⚠ TILE FILES ONLY. This returned EVERY file in the pool, and the pool
+     *  also holds the "<tile>.part" file of a tile being written (see [writeTileAtomically])
+     *  and any ".part" a killed import left. A ".part" has a whole UHL header from its first
+     *  80 bytes, so it was indexed as a tile, then failed at decode in flight. */
     fun listFiles(context: Context): List<File> {
         reconcileIncompleteImports(context)
-        return dir(context).listFiles { f -> f.isFile }?.sortedBy { it.name } ?: emptyList()
+        return dir(context).listFiles { f -> f.isFile && isTileName(f.name) }
+            ?.sortedBy { it.name } ?: emptyList()
     }
 
     /** One entry per completed import ("region"), name-sorted. */
@@ -96,10 +102,24 @@ object DtedStore {
             .map { Region(it.id, it.displayName, it.importedAtMs, it.fileCount, it.totalBytes) }
     }
 
+    /**
+     * The imports running in THIS process. See [DtedImportTracker].
+     *
+     * ⚠ A "pending" ROW IS NOT ALWAYS A DEAD IMPORT. This sweep ran from
+     * [listFiles] and [listRegions] and deleted every pending row. Both run DURING an import:
+     * the pilot leaves Pre-Flight and comes back (renderDtedRegions), or the terrain index
+     * loads cold in flight. The running import's row was deleted under it, its finishImport
+     * then failed with "FOREIGN KEY constraint failed", and its tiles were later removed as
+     * unreferenced. Only a row with no running import behind it is a crash leftover now.
+     */
+    private val tracker = DtedImportTracker()
+
     private fun reconcileIncompleteImports(context: Context) {
         val dao = TerrainDatabase.get(context).terrainDao()
-        val stuck = dao.listIncompleteImports()
-        for (imp in stuck) {
+        tracker.reconcile<ImportEntity>(
+            pending = { dao.listIncompleteImports() },
+            idOf = { it.id },
+        ) { imp ->
             AppLog.w(TAG, "dropping incomplete import #${imp.id} \"${imp.displayName}\" (interrupted mid-import)")
             dao.deleteImportRow(imp.id)
         }
@@ -110,21 +130,24 @@ object DtedStore {
      *  Returns the number of files removed. */
     fun cleanUnreferencedTiles(context: Context): Int {
         val dao = TerrainDatabase.get(context).terrainDao()
-        val referenced = dao.allReferencedTiles().toHashSet()
-        val orphaned = dir(context).listFiles { f -> f.isFile && f.name !in referenced } ?: emptyArray()
-        var removed = 0
-        for (f in orphaned) if (runCatching { f.delete() }.getOrDefault(false)) removed++
+        val pool = dir(context)
+        // ⚠ NOT WHILE AN IMPORT RUNS. Its tiles are on disk before its rows are, so they look
+        // unreferenced here. The Pre-Flight screen already skips this call then (the Import
+        // button is disabled); this guard holds if a new caller forgets.
+        val removed = tracker.ifIdle {
+            val referenced = dao.allReferencedTiles().toHashSet()
+            val orphaned = pool.listFiles { f -> f.isFile && f.name !in referenced } ?: emptyArray()
+            var n = 0
+            for (f in orphaned) if (runCatching { f.delete() }.getOrDefault(false)) n++
+            n
+        } ?: run {
+            AppLog.i(TAG, "unreferenced tile clean-up skipped: an import is running")
+            0
+        }
         if (removed > 0) AppLog.i(TAG, "cleaned $removed unreferenced tile file(s)")
         return removed
     }
 
-    /** Imports the picked document as a new region named after [displayName] (extension
-     *  stripped): a .zip has every .dt0-.dt5 entry extracted into the shared pool
-     *  (overwriting any same-named tile in place — the newest import always wins, no
-     *  confirmation needed, by design). Anything that is not a .zip is refused: see
-     *  [isRegionArchive].
-     *  Crash-safe: the import row is inserted `pending` before any file I/O and only flipped
-     *  to `complete` after every tile is on disk — see [TerrainDatabase]. */
     /**
      * [import] on a worker thread, with both callbacks delivered on the MAIN thread.
      *
@@ -153,6 +176,13 @@ object DtedStore {
         }.start()
     }
 
+    /** Imports the picked document as a new region named after [displayName] (extension
+     *  stripped): a .zip has every .dt0-.dt5 entry extracted into the shared pool
+     *  (overwriting any same-named tile in place — the newest import always wins, no
+     *  confirmation needed, by design). Anything that is not a .zip is refused: see
+     *  [isRegionArchive].
+     *  Crash-safe: the import row is inserted `pending` before any file I/O and only flipped
+     *  to `complete` after every tile is on disk — see [TerrainDatabase]. */
     fun import(
         context: Context,
         uri: Uri,
@@ -167,26 +197,44 @@ object DtedStore {
         }
         val regionName = sanitizeRegionName(displayName.substringBeforeLast('.'))
         val dao = TerrainDatabase.get(context).terrainDao()
-        val importId = dao.insertImport(
-            ImportEntity(
-                displayName = regionName,
-                importedAtMs = System.currentTimeMillis(),
-                fileCount = 0,
-                totalBytes = 0,
-                status = "pending",
-            )
-        )
         val pool = dir(context)
-        val result = importZip(context, uri, pool, onProgress)
-        if (result.tileNames.isEmpty()) {
-            dao.deleteImportRow(importId) // don't leave an empty/failed region behind
-            return ImportResult(0, result.error ?: "No DTED tiles found (.dt0 to .dt5)")
+        // The row and the "running" mark are made as one step, so a sweep can never see this
+        // pending row before it is marked running.
+        val importId = tracker.begin {
+            dao.insertImport(
+                ImportEntity(
+                    displayName = regionName,
+                    importedAtMs = System.currentTimeMillis(),
+                    fileCount = 0,
+                    totalBytes = 0,
+                    status = "pending",
+                )
+            )
         }
-        val totalBytes = result.tileNames.sumOf { File(pool, it).length() }
-        dao.finishImport(importId, result.tileNames, totalBytes)
-        DtedIndex.invalidate()
-        AppLog.i(TAG, "import #$importId \"$regionName\": ${result.tileNames.size} tile(s), $totalBytes bytes")
-        return ImportResult(result.tileNames.size, result.error)
+        try {
+            val result = importZip(context, uri, pool, onProgress)
+            if (result.tileNames.isEmpty()) {
+                dao.deleteImportRow(importId) // don't leave an empty/failed region behind
+                return ImportResult(0, result.error ?: "No DTED tiles found (.dt0 to .dt5)")
+            }
+            val totalBytes = result.tileNames.sumOf { File(pool, it).length() }
+            dao.finishImport(importId, result.tileNames, totalBytes)
+            DtedIndex.invalidate()
+            AppLog.i(TAG, "import #$importId \"$regionName\": ${result.tileNames.size} tile(s), $totalBytes bytes")
+            return ImportResult(result.tileNames.size, result.error)
+        } finally {
+            // In finally: an import that threw must not stay "running" for ever, or its row
+            // would never be swept. The region deletes made while it ran are finished here.
+            val freed = tracker.end(importId) { deferred ->
+                val referenced = dao.allReferencedTiles().toHashSet()
+                deferred.filter { it !in referenced }
+                    .count { runCatching { File(pool, it).delete() }.getOrDefault(false) }
+            }
+            if (freed > 0) {
+                AppLog.i(TAG, "removed $freed tile file(s) of region(s) deleted during the import")
+                DtedIndex.invalidate()
+            }
+        }
     }
 
     private fun sanitizeRegionName(name: String): String {
@@ -219,8 +267,10 @@ object DtedStore {
         return if (f.canonicalPath.startsWith(pool.canonicalPath + File.separator)) f else null
     }
 
-    /** True when the name ends in a DTED tile extension: what a zip entry must be to be kept. */
-    private fun isTileName(name: String): Boolean =
+    /** True when the name ends in a DTED tile extension, any case: what a zip entry must be
+     *  to be kept, and what a pool file must be to be indexed (never a "*.part").
+     *  `internal` only so DtedStorePathTest can pin it. */
+    internal fun isTileName(name: String): Boolean =
         name.substringAfterLast('.', "").lowercase() in TILE_EXTENSIONS
 
     /**
@@ -383,14 +433,77 @@ object DtedStore {
     }
 
     /** Deletes a region: removes its DB row and any tile file that only it referenced, leaving
-     *  tiles still used by another region intact. */
+     *  tiles still used by another region intact.
+     *
+     *  ⚠ WHILE AN IMPORT RUNS, THE FILES WAIT. "Only it referenced" is read
+     *  from COMPLETE rows, and a running import has none yet. A tile that import had just
+     *  written over (same name: "newest wins") was deleted here, and the import then made a
+     *  row for a file that was gone. The row goes now; the files are deleted when the last
+     *  import ends, and only those that no region references then. */
     fun deleteRegion(context: Context, region: Region): Boolean {
         val dao = TerrainDatabase.get(context).terrainDao()
-        val orphans = dao.deleteImportAndReturnOrphans(region.id)
         val pool = dir(context)
-        for (name in orphans) runCatching { File(pool, name).delete() }
-        AppLog.i(TAG, "deleted region \"${region.name}\" (#${region.id}): ${orphans.size} tile(s) freed")
+        val orphans = dao.deleteImportAndReturnOrphans(region.id)
+        val now = tracker.deleteOrDefer(orphans) { name -> runCatching { File(pool, name).delete() } }
+        if (now) {
+            AppLog.i(TAG, "deleted region \"${region.name}\" (#${region.id}): ${orphans.size} tile(s) freed")
+        } else {
+            AppLog.i(TAG, "deleted region \"${region.name}\" (#${region.id}): ${orphans.size} tile file(s) " +
+                "kept until the running import ends")
+        }
         DtedIndex.invalidate()
         return true
     }
+}
+
+/**
+ * Which imports run in this process, and the tile-file work that must wait for them.
+ *
+ * ONE LOCK for all of it, so each step is whole against the others: a new import's pending
+ * row and its "running" mark ([begin]); the sweep of pending rows ([reconcile]); a region
+ * delete's file removal ([deleteOrDefer]); and the deferred removal at the end ([end]).
+ * Without it a sweep could read a row as pending, the import finish, and the sweep then
+ * delete a row that had just become complete.
+ *
+ * Plain JVM code with the database calls passed in, so DtedImportTrackerTest runs it.
+ */
+internal class DtedImportTracker {
+    private val lock = Any()
+    private val running = HashSet<Long>()
+    private val deferred = LinkedHashSet<String>()
+
+    /** Runs [insert] (which makes the pending row) and marks its id running, as one step. */
+    fun begin(insert: () -> Long): Long = synchronized(lock) { insert().also { running.add(it) } }
+
+    /** Ends [id]. When no import is left running and tile names were deferred, [cleanUp]
+     *  gets them (one time) and its result is returned; otherwise 0 and [cleanUp] not run. */
+    fun end(id: Long, cleanUp: (Set<String>) -> Int): Int = synchronized(lock) {
+        running.remove(id)
+        if (running.isNotEmpty() || deferred.isEmpty()) return@synchronized 0
+        val names = LinkedHashSet(deferred)
+        deferred.clear()
+        cleanUp(names)
+    }
+
+    fun isRunning(id: Long): Boolean = synchronized(lock) { id in running }
+
+    /** Calls [drop] for each row from [pending] whose import is NOT running here: the rows
+     *  a killed process left. Returns how many were dropped. */
+    fun <T> reconcile(pending: () -> List<T>, idOf: (T) -> Long, drop: (T) -> Unit): Int =
+        synchronized(lock) {
+            val stale = pending().filter { idOf(it) !in running }
+            stale.forEach(drop)
+            stale.size
+        }
+
+    /** With no import running, calls [delete] for each name now and returns true. Otherwise
+     *  keeps the names for [end] and returns false. */
+    fun deleteOrDefer(names: Collection<String>, delete: (String) -> Unit): Boolean =
+        synchronized(lock) {
+            if (running.isEmpty()) { names.forEach(delete); true }
+            else { deferred.addAll(names); false }
+        }
+
+    /** [block]'s result with no import running, or null (not run) while one runs. */
+    fun <R> ifIdle(block: () -> R): R? = synchronized(lock) { if (running.isEmpty()) block() else null }
 }

@@ -70,9 +70,9 @@ object TakBridgeHolder {
     fun start(droneUid: String, droneCallsign: String) {
         // A bridge already here means this is a RESTART, and the flight is the same flight —
         // an identity change (enroll, logout-then-reconnect) does not end a flight. The
-        // replacement bridge continues the open GPX track instead of splitting it, and keeps
-        // the latched takeoff-terrain reference that feeds that track's MSL altitudes rather
-        // than resetting it to NaN mid-track.
+        // replacement bridge continues the open flight log file and does not split it,
+        // and keeps the latched takeoff-terrain reference that feeds that flight's MSL
+        // altitudes rather than resetting it to NaN mid-track.
         val sameFlight = bridge != null
         bridge?.stop(finalizeFlight = false)
         bridge = DroneTakBridge(appContext, droneUid, droneCallsign).also {
@@ -85,8 +85,64 @@ object TakBridgeHolder {
     }
 
     fun stop() {
+        keptForFlight = false
         bridge?.stop()
         bridge = null
+    }
+
+    /** The flight log's snapshot provider. Null when no bridge runs. */
+    fun flightLogSnapshot(): com.taklite.flightlog.FlightLogSnapshot? = bridge?.flightLogSnapshot()
+
+    /** True when the aircraft says that its motors run. False when no bridge runs. */
+    fun motorsOn(): Boolean = bridge?.motorsOn() ?: false
+
+    // ---- One flight is one flight log file (design decision) ----
+    //
+    // Leaving the flight screen in flight (for Home, Pre-Flight Setup or the Field Guide) must
+    // not close the flight log or stop the aircraft's track to TAK.
+    // A stop request while the motors run KEEPS the bridge: the telemetry, the track to TAK
+    // and the flight log go on. The bridge stops when the flight is over (the flight log tells
+    // this object, 10 s after the motors stop) if no flight screen is open then, and at
+    // application shutdown (TakShutdown) as before. Main thread only.
+
+    /** True while the bridge runs only because the motors ran when its screen stopped. */
+    var keptForFlight = false
+        private set
+
+    /** The number of flight screens between onStart and onStop. */
+    private var flightScreensShown = 0
+
+    /** The flight screen's onStart. It owns the bridge again. */
+    fun onFlightScreenShown() {
+        flightScreensShown++
+        keptForFlight = false
+    }
+
+    /** The flight screen's onStop. */
+    fun onFlightScreenHidden() {
+        if (flightScreensShown > 0) flightScreensShown--
+    }
+
+    /**
+     * Stops the bridge, but not while the motors run: then the bridge is kept for the flight.
+     * @return true when the bridge was kept.
+     */
+    fun stopUnlessMotorsOn(why: String): Boolean {
+        if (bridge != null && motorsOn()) {
+            keptForFlight = true
+            com.taklite.util.AppLog.i("TakBridgeHolder", "the motors run: the TAK bridge and the flight log are kept ($why)")
+            return true
+        }
+        stop()
+        return false
+    }
+
+    /** The flight log's end of a flight. Stops a bridge that was kept for that flight. */
+    fun onFlightEnded() {
+        if (!keptForFlight) return
+        if (flightScreensShown > 0 || motorsOn()) return
+        com.taklite.util.AppLog.i("TakBridgeHolder", "the flight is over: the TAK bridge that was kept stops")
+        stop()
     }
 
     /** Advertise (or clear) the video URL in the drone CoT. Null/empty removes it. */
@@ -208,7 +264,8 @@ object TakBridgeHolder {
     fun cropFov(deg: Double): Double {
         val c = digitalCrop
         if (c <= 1.0 || !deg.isFinite()) return deg
-        return 2.0 * Math.toDegrees(Math.atan(Math.tan(Math.toRadians(deg / 2.0)) / c))
+        // The same identity as a real zoom — LensFovPolicy holds the one copy of it.
+        return fovForFocalFactor(deg, c)
     }
 
     val hasCameraFov: Boolean get() = cameraDFovDeg != null
@@ -279,6 +336,17 @@ object TakBridgeHolder {
 
     /** Latest telemetry snapshot for the on-screen HUD, or null if the bridge isn't running. */
     fun hud(): DroneTakBridge.Hud? = bridge?.hud()
+
+    /**
+     * Single answers from the bridge's caches, for callers that need ONE fact and not the
+     * whole [hud] snapshot (which builds the battery figure and the exposure labels each time).
+     * Each reads the same cache the matching [DroneTakBridge.Hud] field is built from, and gives
+     * the same answer as `hud()?.field` would, including with no bridge running.
+     */
+    fun isFlying(): Boolean = bridge?.isFlying() ?: false
+    fun isGoingHome(): Boolean = bridge?.isGoingHome() ?: false
+    fun isRecording(): Boolean = bridge?.isRecording() ?: false
+    fun cameraMode(): dji.sdk.keyvalue.value.camera.CameraMode? = bridge?.cameraMode()
 
     /** See [DroneTakBridge.onStillTaken]. Kept here so it survives a bridge restart. */
     var onStillTaken: (() -> Unit)? = null

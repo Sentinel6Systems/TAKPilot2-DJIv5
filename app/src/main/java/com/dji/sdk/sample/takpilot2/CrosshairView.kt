@@ -31,6 +31,9 @@ class CrosshairView @JvmOverloads constructor(
 
     private val videoRect = RectF()
 
+    /** The look-angle accuracy class behind [accuracyColorFor]. See [accuracyFor]. */
+    enum class Accuracy { GOOD, FAIR, POOR }
+
     fun setVideoRect(rect: RectF) {
         videoRect.set(rect)
         invalidate()
@@ -255,15 +258,31 @@ class CrosshairView @JvmOverloads constructor(
          *   showing worse accuracy than is actually the case, never better.
          */
         fun accuracyColorFor(context: Context, pitchDeg: Double?, dtedAvailable: Boolean = false): Int {
-            val good = if (dtedAvailable) PITCH_GOOD_DEG else PITCH_GOOD_DEG_NO_DTED
-            val fair = if (dtedAvailable) PITCH_FAIR_DEG else PITCH_FAIR_DEG_NO_DTED
-            val res = when {
-                pitchDeg == null -> return Color.WHITE
-                pitchDeg <= good -> R.color.tp_hud_accuracy_good
-                pitchDeg <= fair -> R.color.tp_hud_accuracy_fair
-                else -> R.color.tp_hud_accuracy_poor
+            val res = when (accuracyFor(pitchDeg, dtedAvailable)) {
+                null -> return Color.WHITE
+                Accuracy.GOOD -> R.color.tp_hud_accuracy_good
+                Accuracy.FAIR -> R.color.tp_hud_accuracy_fair
+                Accuracy.POOR -> R.color.tp_hud_accuracy_poor
             }
             return ContextCompat.getColor(context, res)
+        }
+
+        /**
+         * The classifier itself, without the colour. A GATE asks this, never the colour: a
+         * refusal that compared tints would change meaning the day two colour tokens were set
+         * to the same value. Null while the pitch is unknown.
+         *
+         * @param dtedAvailable as for [accuracyColorFor].
+         */
+        fun accuracyFor(pitchDeg: Double?, dtedAvailable: Boolean = false): Accuracy? {
+            val good = if (dtedAvailable) PITCH_GOOD_DEG else PITCH_GOOD_DEG_NO_DTED
+            val fair = if (dtedAvailable) PITCH_FAIR_DEG else PITCH_FAIR_DEG_NO_DTED
+            return when {
+                pitchDeg == null -> null
+                pitchDeg <= good -> Accuracy.GOOD
+                pitchDeg <= fair -> Accuracy.FAIR
+                else -> Accuracy.POOR
+            }
         }
     }
 }

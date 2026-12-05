@@ -61,7 +61,7 @@ class OutboundLogShorteningTest {
     fun `two wires differing only by the video block match`() {
         assertTrue(TakManager.sameButForVideoBlock(head + tail, head + videoBlock + tail))
         assertTrue(TakManager.sameButForVideoBlock(head + videoBlock + tail, head + tail))
-        // Both carrying it is the Emergency Broadcast case.
+        // Both carrying it is the Broadcast Override case.
         assertTrue(
             TakManager.sameButForVideoBlock(head + videoBlock + tail, head + videoBlock + tail))
     }

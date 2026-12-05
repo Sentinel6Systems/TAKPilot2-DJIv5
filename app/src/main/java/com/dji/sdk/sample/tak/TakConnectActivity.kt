@@ -2,6 +2,7 @@ package com.dji.sdk.sample.tak
 
 import java.util.Locale
 import androidx.core.content.ContextCompat
+import androidx.core.widget.doAfterTextChanged
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
@@ -15,16 +16,13 @@ import android.widget.RadioGroup
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
-import com.taklite.client.tak.CotBuilder
-import com.taklite.client.tak.TakCertEnroller
 import com.taklite.client.tak.TakManager
-import com.taklite.client.tak.TakMissionClient
 import com.dji.sdk.sample.R
+import com.dji.sdk.sample.tak.aircraft.Calibration
 import com.dji.sdk.sample.takpilot2.MaplibreStyle
+import com.dji.sdk.sample.takpilot2.Units
 import com.dji.sdk.sample.takpilot2.markRailItem
 import com.taklite.util.AppLog
-import java.io.File
-import java.util.UUID
 
 /**
  * Minimal TAK enroll + connect screen for TAKPilot2.
@@ -36,8 +34,6 @@ import java.util.UUID
  */
 class TakConnectActivity : AppCompatActivity() {
 
-    private lateinit var status: TextView
-
     /** True only while code writes the battery fields for display — see the watcher in
      *  [setupBattery], which must not mistake that for the pilot typing. */
     private var suppressBatterySave = false
@@ -47,6 +43,7 @@ class TakConnectActivity : AppCompatActivity() {
     private var speakerBroadcastCb: (() -> Unit)? = null
 
     override fun onDestroy() {
+        if (::airDataPanel.isInitialized) airDataPanel.release()
         // ⚠ CLEAR ONLY OUR OWN. A mode change rebuilds this screen
         // with finish() + startActivity(), so the NEW instance's onCreate sets these callbacks
         // before the OLD instance's onDestroy runs. Nulling them unconditionally left the new
@@ -81,6 +78,7 @@ class TakConnectActivity : AppCompatActivity() {
 
         val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
         setupSdCardSection()
+        setupCalibrationSection()
         setupDroneSettings(prefs)
         setupMapDisplay()
         setupDtedSection()
@@ -97,8 +95,10 @@ class TakConnectActivity : AppCompatActivity() {
         val repaintSummaries = {
             if (!isDestroyed) {
                 paintVideoSummary(prefs)
-                paintTakSummary()
-                paintAppModeSummary(prefs)
+                // One read of the Facts for both generated summaries.
+                val facts = currentFacts(prefs)
+                paintTakSummary(facts)
+                paintAppModeSummary(prefs, facts)
             }
         }
         videoPanel = VideoServersPanel(this, onChanged = repaintSummaries).also { it.bind() }
@@ -109,6 +109,8 @@ class TakConnectActivity : AppCompatActivity() {
             // the new value: a card that keeps the old text writes it back at its next edit.
             onVideoIdsChanged = { videoPanel.reload() },
         ).also { it.bind() }
+        // The AirData group.
+        airDataPanel = AirDataPanel(this, motorsOn = { TakBridgeHolder.motorsOn() }).also { it.bind() }
         paintTakSummary()
         setupAppModeSection(prefs)
         // LAST, deliberately. Every setup above populates and enables its own fields, so a lock
@@ -129,9 +131,11 @@ class TakConnectActivity : AppCompatActivity() {
     private val railTabs = listOf(
         R.id.pfRailAircraft to R.id.pfTabAircraft,
         R.id.pfRailMemoryCard to R.id.pfTabMemoryCard,
+        R.id.pfRailCalibration to R.id.pfTabCalibration,
         R.id.pfRailTak to R.id.pfTabTak,
         R.id.pfRailVideo to R.id.pfTabVideo,
         R.id.pfRailMapData to R.id.pfTabMapData,
+        R.id.pfRailAirData to R.id.pfTabAirData,
         R.id.pfRailSpeaker to R.id.pfTabSpeaker,
         R.id.pfRailMode to R.id.pfTabMode,
     )
@@ -158,6 +162,7 @@ class TakConnectActivity : AppCompatActivity() {
             // One function with the Field Guide's rail, so the two rails look the same.
             findViewById<TextView>(tab.first).markRailItem(selected)
         }
+        syncCalibrationActive()
     }
 
     /**
@@ -276,6 +281,7 @@ class TakConnectActivity : AppCompatActivity() {
     /** The two configuration panels that were their own screens. See onCreate. */
     private lateinit var videoPanel: VideoServersPanel
     private lateinit var takPanel: TakServerPanel
+    private lateinit var airDataPanel: AirDataPanel
 
     /** The disclosure, then the confirmation, then the one ordered transition. */
     private fun promptForModeChange(
@@ -305,21 +311,27 @@ class TakConnectActivity : AppCompatActivity() {
         }
     }
 
+    /** The Facts both generated summaries read, for the mode the controller is in now. */
+    private fun currentFacts(prefs: android.content.SharedPreferences): AppModeTransition.Facts =
+        AppModeTransition.facts(prefs, TakMissionManager.hasElevatedEnrollment(this), AppMode.of(prefs))
+
     /**
      * What section 8 says, GENERATED from the state — never typed. A fixed
      * "the live-video link goes only to the Elevated account's channel" is
      * false on an Enhanced controller with no Elevated account connected.
      */
-    private fun paintAppModeSummary(prefs: android.content.SharedPreferences) {
+    private fun paintAppModeSummary(
+        prefs: android.content.SharedPreferences,
+        f: AppModeTransition.Facts = currentFacts(prefs),
+    ) {
         val mode = AppMode.of(prefs)
-        val f = AppModeTransition.facts(prefs, TakMissionManager.hasElevatedEnrollment(this), mode)
         // ⚠ Every claim about the video link is conditioned on the ADVERTISEMENT: with it off,
         // nobody gets a link, whatever the accounts — including the state BASIC itself creates
         // when the CoT named Server 2.
         val advertised = f.advertNow != null
         findViewById<TextView>(R.id.appModeSummary).text = when (mode) {
             AppMode.ENHANCED ->
-                "Elevated. Two TAK accounts, two video servers, Emergency Broadcast. " + when {
+                "Elevated. Two TAK accounts, two video servers, Broadcast Override. " + when {
                     !advertised -> "No video address is advertised, so no channel gets a video link."
                     f.elevatedInUse -> "The live-video link goes only to the Elevated account's channel."
                     // Not "no Elevated account": it is set up, only switched off.
@@ -347,15 +359,17 @@ class TakConnectActivity : AppCompatActivity() {
      * What a pilot needs before a flight is WHO this aircraft is signed in as and WHO can see
      * it. Everything that changes those answers is one tap away in [TakServerPanel].
      */
-    private fun paintTakSummary() {
+    private fun paintTakSummary(
+        facts: AppModeTransition.Facts = currentFacts(getSharedPreferences(PREFS, MODE_PRIVATE)),
+    ) {
         val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
         val tm = TakManager.getInstance()
         val statusLine = findViewById<TextView>(R.id.takSummaryStatus) ?: return
         val channelLine = findViewById<TextView>(R.id.takSummaryChannels)
         val elevatedLine = findViewById<TextView>(R.id.takSummaryElevated)
 
-        val user = prefs.getString(KEY_USERNAME, "") ?: ""
-        val callsign = prefs.getString(KEY_CALLSIGN, "") ?: ""
+        val user = prefs.getString(TakServerPanel.KEY_USERNAME, "") ?: ""
+        val callsign = prefs.getString(TakServerPanel.KEY_CALLSIGN, "") ?: ""
         when {
             tm.isConnected -> {
                 statusLine.text = "Connected as \"$user\"" +
@@ -393,13 +407,12 @@ class TakConnectActivity : AppCompatActivity() {
             }
         }
 
-        val enrolled = TakMissionManager.hasElevatedEnrollment(this) &&
-            !prefs.getBoolean("chb_logged_out", false)
+        // An Elevated enrollment that is not logged out: Facts reads both.
+        val enrolled = facts.elevatedEnrolled
         // ⚠ EVERY BRANCH IS CONDITIONED ON THE ADVERTISEMENT, as the Application Mode summary is. With it off no
         // channel gets a link, whatever the accounts, and the
         // two generated lines on this one screen must not disagree. From the same Facts as that summary.
-        val advertised = AppModeTransition.facts(
-            prefs, TakMissionManager.hasElevatedEnrollment(this), AppMode.of(prefs)).advertNow != null
+        val advertised = facts.advertNow != null
         val noAdvert = "No video address is advertised."
         if (!AppMode.elevatedAccountAllowed(prefs)) {
             // ⚠ BASIC: ONE ACCOUNT, AND THE LINE SAYS WHAT THAT MEANS. Tested FIRST and never
@@ -408,7 +421,7 @@ class TakConnectActivity : AppCompatActivity() {
             // split that AppModeTransition has already torn down.
             elevatedLine.text = "One TAK account. Every active channel receives this aircraft" +
                 if (advertised) " and its video." else ". $noAdvert"
-        } else if (enrolled && !prefs.getBoolean(KEY_CHB_ENABLED, false)) {
+        } else if (enrolled && !prefs.getBoolean(TakServerPanel.KEY_CHB_ENABLED, false)) {
             // ⚠ An enrolled account that is merely switched off is NOT "no Elevated account".
             // If that line were shown for both, the video half would be true and the
             // account half would not, and a pilot reading it would go looking to enroll one.
@@ -485,12 +498,7 @@ class TakConnectActivity : AppCompatActivity() {
             checkLimits()
             renderAircraftValues()
         }
-        val watcher = object : android.text.TextWatcher {
-            override fun afterTextChanged(s: android.text.Editable?) = save()
-            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-        }
-        listOf(maxAlt, maxRadius, rthAlt).forEach { it.addTextChangedListener(watcher) }
+        listOf(maxAlt, maxRadius, rthAlt).forEach { it.doAfterTextChanged { save() } }
         // Run once on open: a contradiction saved by an earlier build must surface without the
         // pilot having to touch a field.
         checkLimits()
@@ -532,11 +540,7 @@ class TakConnectActivity : AppCompatActivity() {
             findViewById<EditText>(R.id.limitRthAltitude).setText(f.savedRthAltitudeFt(this))
             findViewById<EditText>(R.id.limitLowBattery).setText(f.savedLowBatteryPct(this))
             findViewById<EditText>(R.id.limitCriticalBattery).setText(f.savedCriticalBatteryPct(this))
-            findViewById<RadioGroup>(R.id.limitFailsafeGroup).check(when (f.savedFailsafe(this)) {
-                FlightLimitsController.Failsafe.GO_HOME -> R.id.failsafeGoHome
-                FlightLimitsController.Failsafe.HOVER -> R.id.failsafeHover
-                FlightLimitsController.Failsafe.LAND -> R.id.failsafeLand
-            })
+            findViewById<RadioGroup>(R.id.limitFailsafeGroup).check(failsafeRadioId(f.savedFailsafe(this)))
         } finally {
             loadingLimits = false
             suppressBatterySave = false
@@ -552,19 +556,15 @@ class TakConnectActivity : AppCompatActivity() {
         val crit = findViewById<EditText>(R.id.limitCriticalBattery)
         low.setText(FlightLimitsController.savedLowBatteryPct(this))
         crit.setText(FlightLimitsController.savedCriticalBatteryPct(this))
-        val watcher = object : android.text.TextWatcher {
-            override fun afterTextChanged(s: android.text.Editable?) {
-                // The read-back writes into these fields when the aircraft refuses the write.
-                // Without this guard that write would be saved back as a pilot edit.
-                if (suppressBatterySave) return
-                FlightLimitsController.saveBattery(
-                    this@TakConnectActivity, low.text.toString(), crit.text.toString())
-                renderAircraftValues()
-            }
-            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+        val onEdit: (android.text.Editable?) -> Unit = edit@{
+            // The read-back writes into these fields when the aircraft refuses the write.
+            // Without this guard that write would be saved back as a pilot edit.
+            if (suppressBatterySave) return@edit
+            FlightLimitsController.saveBattery(
+                this@TakConnectActivity, low.text.toString(), crit.text.toString())
+            renderAircraftValues()
         }
-        listOf(low, crit).forEach { it.addTextChangedListener(watcher) }
+        listOf(low, crit).forEach { it.doAfterTextChanged(onEdit) }
         renderLimitsReadBack()
     }
 
@@ -574,22 +574,14 @@ class TakConnectActivity : AppCompatActivity() {
         val f = FlightLimitsController
         // Metres in, feet out: the fields above take feet, so a read-back in metres would make
         // the pilot convert to check their own entry.
-        fun ft(m: Int?) = m?.let { "${Math.round(it * 3.28084)} ft" } ?: "—"
+        fun ft(m: Int?) = m?.let { Units.feet(it.toDouble()) } ?: "—"
         val parts = listOfNotNull(
             f.aircraftMaxAltM?.let { "max altitude ${ft(it)}" },
             f.aircraftMaxRadiusM?.let { "max distance ${ft(it)}" },
             f.aircraftRthAltM?.let { "return-home altitude ${ft(it)}" },
             f.aircraftWarningPct?.let { "battery warning $it%" },
             f.aircraftCriticalPct?.let { "battery critical $it%" },
-            f.aircraftFailsafe?.let { a ->
-                "if the signal is lost: " + when (
-                    FlightLimitsController.Failsafe.values().firstOrNull { it.sdk == a }) {
-                    FlightLimitsController.Failsafe.GO_HOME -> "Return Home"
-                    FlightLimitsController.Failsafe.HOVER -> "Hover"
-                    FlightLimitsController.Failsafe.LAND -> "Land"
-                    null -> a.name.replace('_', ' ').lowercase()
-                }
-            },
+            f.aircraftFailsafe?.let { "if the signal is lost: " + failsafeWords(it) },
         )
         findViewById<TextView>(R.id.limitReadBackStatus).text =
             if (parts.isEmpty()) "" else "In the aircraft now: " + parts.joinToString(" · ")
@@ -660,7 +652,7 @@ class TakConnectActivity : AppCompatActivity() {
         // the unit that is sent, so a rounding in the feet shown cannot make a false DIFFERENT.
         fun limit(lineId: Int, fieldId: Int, aircraftM: Int?) {
             val typedM = FlightLimitsController.ftToM(findViewById<EditText>(fieldId).text.toString())
-            paint(lineId, aircraftM?.let { "${Math.round(it * 3.28084)} ft" },
+            paint(lineId, aircraftM?.let { Units.feet(it.toDouble()) },
                 if (aircraftM == null || typedM == null) null else typedM == aircraftM)
         }
         limit(R.id.limitMaxAltitudeAircraft, R.id.limitMaxAltitude, f.aircraftMaxAltM)
@@ -682,16 +674,26 @@ class TakConnectActivity : AppCompatActivity() {
 
         val failsafe = f.aircraftFailsafe
         val failsafeChoice = FlightLimitsController.Failsafe.values().firstOrNull { it.sdk == failsafe }
-        // The words on the three buttons above the line, not the controller's longer labels.
-        val failsafeWords = when (failsafeChoice) {
+        paint(R.id.limitFailsafeStatus,
+            failsafe?.let { failsafeWords(it) },
+            failsafe?.let { failsafeChoice == f.savedFailsafe(this) })
+    }
+
+    /** The signal-loss behaviour the aircraft holds, in the words on the three buttons of the
+     *  group, not the controller's longer labels. A value with no button is its SDK name. */
+    private fun failsafeWords(sdk: dji.sdk.keyvalue.value.flightcontroller.FailsafeAction): String =
+        when (FlightLimitsController.Failsafe.values().firstOrNull { it.sdk == sdk }) {
             FlightLimitsController.Failsafe.GO_HOME -> "Return Home"
             FlightLimitsController.Failsafe.HOVER -> "Hover"
             FlightLimitsController.Failsafe.LAND -> "Land"
-            null -> failsafe?.name?.replace('_', ' ')?.lowercase()
+            null -> sdk.name.replace('_', ' ').lowercase()
         }
-        paint(R.id.limitFailsafeStatus,
-            failsafe?.let { failsafeWords },
-            failsafe?.let { failsafeChoice == f.savedFailsafe(this) })
+
+    /** The radio button of one signal-loss behaviour. */
+    private fun failsafeRadioId(f: FlightLimitsController.Failsafe): Int = when (f) {
+        FlightLimitsController.Failsafe.GO_HOME -> R.id.failsafeGoHome
+        FlightLimitsController.Failsafe.HOVER -> R.id.failsafeHover
+        FlightLimitsController.Failsafe.LAND -> R.id.failsafeLand
     }
 
     /**
@@ -903,14 +905,9 @@ class TakConnectActivity : AppCompatActivity() {
             name.setText(SpeakerMessages.label(this, slot))
             // Saved as it is typed, like the limit fields. Upper-cased and capped by the store,
             // because the label is a pill face and the pill is 78dp wide.
-            name.addTextChangedListener(object : android.text.TextWatcher {
-                override fun afterTextChanged(e: android.text.Editable?) {
-                    SpeakerMessages.saveLabel(this@TakConnectActivity, slot, e?.toString() ?: "")
-                }
-
-                override fun beforeTextChanged(c: CharSequence?, a: Int, b: Int, d: Int) {}
-                override fun onTextChanged(c: CharSequence?, a: Int, b: Int, d: Int) {}
-            })
+            name.doAfterTextChanged { e ->
+                SpeakerMessages.saveLabel(this@TakConnectActivity, slot, e?.toString() ?: "")
+            }
 
             findViewById<android.widget.Button>(ids[2]).setOnClickListener {
                 onRecordTapped(slot)
@@ -1003,6 +1000,10 @@ class TakConnectActivity : AppCompatActivity() {
         speakerStatus("Sending message $slot to the aircraft…")
         SpeakerBroadcast.play(this, slot) { ok, why ->
             runOnUiThread {
+                // A run that was stopped or reset reports STOPPED. This screen has no Stop, so
+                // that comes only from the flight screen's reset; it is not a refusal, and the
+                // status line keeps its text rather than show a new one.
+                if (!ok && why == SpeakerBroadcast.STOPPED) return@runOnUiThread
                 speakerStatus(if (ok) "Playing message $slot on the aircraft."
                               else "The message was not sent: ${why ?: "refused"}")
             }
@@ -1200,7 +1201,7 @@ class TakConnectActivity : AppCompatActivity() {
         val cushion = o.cushionedLanding
         val braking = o.downwardBrakingM?.let {
             // Feet first: every other distance on this page is in feet.
-            " Downward braking distance: %.1f ft (%.1f m).".format(it * 3.28084, it)
+            " Downward braking distance: %.1f ft (%.1f m).".format(it * Units.FEET_PER_METER, it)
         } ?: ""
         findViewById<TextView>(R.id.avoidStatus)?.apply {
             text = when (cushion) {
@@ -1247,14 +1248,7 @@ class TakConnectActivity : AppCompatActivity() {
         val group = findViewById<RadioGroup>(R.id.limitFailsafeGroup)
         val status = findViewById<TextView>(R.id.limitFailsafeStatus)
 
-        val idFor = { f: FlightLimitsController.Failsafe ->
-            when (f) {
-                FlightLimitsController.Failsafe.GO_HOME -> R.id.failsafeGoHome
-                FlightLimitsController.Failsafe.HOVER -> R.id.failsafeHover
-                FlightLimitsController.Failsafe.LAND -> R.id.failsafeLand
-            }
-        }
-        group.check(idFor(FlightLimitsController.savedFailsafe(this)))
+        group.check(failsafeRadioId(FlightLimitsController.savedFailsafe(this)))
 
         // This line is the AIRCRAFT'S VALUE now, painted by renderAircraftValues. It was a
         // sentence that sent the pilot to the Debug Log, from before the setting was read back.
@@ -1446,66 +1440,83 @@ class TakConnectActivity : AppCompatActivity() {
         val container = findViewById<LinearLayout>(R.id.mapDlList) ?: return
         container.removeAllViews()
         for (area in tiles.areas(this)) {
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = android.view.Gravity.CENTER_VERTICAL
-                setBackgroundColor(ContextCompat.getColor(applicationContext, R.color.tp_surface_dialog))
-                setPadding(12, 10, 12, 10)
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = 6 }
-            }
-            val info = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            info.addView(TextView(this).apply {
-                text = area.name
-                setTextColor(ContextCompat.getColor(applicationContext, R.color.tp_text_primary))
-                textSize = 15f
-                setTypeface(typeface, android.graphics.Typeface.BOLD)
-            })
-            info.addView(TextView(this).apply {
-                val radius = if (area.radiusMi == Math.floor(area.radiusMi))
-                    area.radiusMi.toInt().toString() else "%.1f".format(Locale.US, area.radiusMi)
-                text = "$radius mile radius · " +
+            val radius = if (area.radiusMi == Math.floor(area.radiusMi))
+                area.radiusMi.toInt().toString() else "%.1f".format(Locale.US, area.radiusMi)
+            container.addView(regionRow(
+                title = area.name,
+                titleColour = ContextCompat.getColor(applicationContext, R.color.tp_text_primary),
+                detail = "$radius mile radius · " +
                     "Downloaded ${dtedDateFormat.format(java.util.Date(area.timeMs))} · " +
-                    "${area.count} map pieces · ${mapSize(area.bytes)}"
-                setTextColor(ContextCompat.getColor(applicationContext, R.color.tp_text_tertiary))
-                textSize = 12f
-            })
-            row.addView(info)
-            row.addView(TextView(this).apply {
-                text = "Delete"
-                setTextColor(ContextCompat.getColor(applicationContext, R.color.tp_btn_danger_dialog))
-                textSize = 13f
-                setPadding(20, 8, 4, 8)
-                setOnClickListener {
-                    AppLog.v(TAG, "tap: delete offline map area #${area.id}")
-                    // ⚠ NOT WHILE A DOWNLOAD RUNS: the delete removes the files that no area
-                    // in the list uses, and the files of a download are not in the list yet.
-                    if (tiles.running) {
-                        mapDownloadSay("Stop the download first.", problem = true)
-                        return@setOnClickListener
-                    }
-                    androidx.appcompat.app.AlertDialog.Builder(
-                        this@TakConnectActivity, R.style.TakDialogTheme_Destructive)
-                        .setTitle("Delete this offline map area?")
-                        .setMessage("\"${area.name}\" is removed from this controller. With " +
-                            "no network, the flight screen then shows no map for that area. " +
-                            "You need Wi-Fi to download it again.")
-                        .setPositiveButton("Delete") { _, _ ->
-                            mapDownloadSay("Deleting \"${area.name}\"…")
-                            tiles.deleteArea(this@TakConnectActivity, area.id) {
-                                if (!isDestroyed) renderMapDownload()
-                            }
-                        }
-                        .setNegativeButton("Cancel", null)
-                        .show()
+                    "${area.count} map pieces · ${mapSize(area.bytes)}",
+            ) {
+                AppLog.v(TAG, "tap: delete offline map area #${area.id}")
+                // ⚠ NOT WHILE A DOWNLOAD RUNS: the delete removes the files that no area
+                // in the list uses, and the files of a download are not in the list yet.
+                if (tiles.running) {
+                    mapDownloadSay("Stop the download first.", problem = true)
+                    return@regionRow
                 }
+                androidx.appcompat.app.AlertDialog.Builder(
+                    this@TakConnectActivity, R.style.TakDialogTheme_Destructive)
+                    .setTitle("Delete this offline map area?")
+                    .setMessage("\"${area.name}\" is removed from this controller. With " +
+                        "no network, the flight screen then shows no map for that area. " +
+                        "You need Wi-Fi to download it again.")
+                    .setPositiveButton("Delete") { _, _ ->
+                        mapDownloadSay("Deleting \"${area.name}\"…")
+                        tiles.deleteArea(this@TakConnectActivity, area.id) {
+                            if (!isDestroyed) renderMapDownload()
+                        }
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
             })
-            container.addView(row)
         }
+    }
+
+    /**
+     * One row of a list of saved areas: the name, the detail line below it, and Delete at the
+     * end. The offline map areas and the terrain regions use the same row.
+     */
+    private fun regionRow(
+        title: String,
+        titleColour: Int,
+        detail: String,
+        onDelete: () -> Unit,
+    ): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setBackgroundColor(ContextCompat.getColor(applicationContext, R.color.tp_surface_dialog))
+            setPadding(12, 10, 12, 10)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = 6 }
+        }
+        val info = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        info.addView(TextView(this).apply {
+            text = title
+            setTextColor(titleColour)
+            textSize = 15f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+        })
+        info.addView(TextView(this).apply {
+            text = detail
+            setTextColor(ContextCompat.getColor(applicationContext, R.color.tp_text_tertiary))
+            textSize = 12f
+        })
+        row.addView(info)
+        row.addView(TextView(this).apply {
+            text = "Delete"
+            setTextColor(ContextCompat.getColor(applicationContext, R.color.tp_btn_danger_dialog))
+            textSize = 13f
+            setPadding(20, 8, 4, 8)
+            setOnClickListener { onDelete() }
+        })
+        return row
     }
 
     private fun mapDownloadSay(text: String, problem: Boolean = false) {
@@ -1695,7 +1706,10 @@ class TakConnectActivity : AppCompatActivity() {
         } else {
             "Map squares: ${meta.cellCount}, for ${meta.areaLabel}\n" +
                 "Downloaded ${dtedDateFormat.format(java.util.Date(meta.downloadedAtMs))}  ·  " +
-                "FAA effective ${meta.effectiveLabel}$extra"
+                "FAA effective ${meta.effectiveLabel}\n" +
+                (UasfmStore.airspaceMeta(this)?.let {
+                    "Airspace classes: ${it.classCount} areas, ${it.segmentCount} segments"
+                } ?: com.taklite.airspace.CeilingBands.NO_CLASS_DATA_TEXT) + extra
         }
     }
 
@@ -1730,66 +1744,35 @@ class TakConnectActivity : AppCompatActivity() {
         status.text = if (regions.isEmpty()) "No terrain region is imported."
             else "Terrain regions imported: ${regions.size}."
         for (region in regions) {
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = android.view.Gravity.CENTER_VERTICAL
-                setBackgroundColor(ContextCompat.getColor(applicationContext, R.color.tp_surface_dialog))
-                setPadding(12, 10, 12, 10)
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = 6 }
-            }
-            val info = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            info.addView(TextView(this).apply {
-                text = region.name
-                setTextColor(Color.WHITE)
-                textSize = 15f
-                setTypeface(typeface, android.graphics.Typeface.BOLD)
-            })
-            info.addView(TextView(this).apply {
-                val mb = region.totalBytes / 1024.0 / 1024.0
-                val sizeStr = if (mb >= 1024) "%.1f GB".format(Locale.US, mb / 1024.0)
-                    else "%.0f MB".format(Locale.US, mb)
-                text = "Imported ${dtedDateFormat.format(java.util.Date(region.importedAtMs))} · " +
-                    "${region.fileCount} files · $sizeStr"
-                setTextColor(ContextCompat.getColor(applicationContext, R.color.tp_text_tertiary))
-                textSize = 12f
-            })
-            row.addView(info)
-            row.addView(TextView(this).apply {
-                text = "Delete"
-                setTextColor(ContextCompat.getColor(applicationContext, R.color.tp_btn_danger_dialog))
-                textSize = 13f
-                setPadding(20, 8, 4, 8)
-                setOnClickListener {
-                    AppLog.v(TAG, "tap: delete DTED region ${region.name} (#${region.id})")
-                    androidx.appcompat.app.AlertDialog.Builder(
-                        this@TakConnectActivity, R.style.TakDialogTheme_Destructive)
-                        .setTitle("Delete this terrain region?")
-                        .setMessage("\"${region.name}\" is removed from this controller. " +
-                            "Markers in that area are then less accurate. You must import " +
-                            "the region's .zip file again to get it back.")
-                        .setPositiveButton("Delete") { _, _ ->
-                            DtedStore.deleteRegion(this@TakConnectActivity, region)
-                            // The clean-up that the removed button did: files that no region
-                            // uses, left by an import or a delete that was stopped.
-                            // ⚠ NOT WHILE AN IMPORT RUNS: an import writes its files before
-                            // the region is complete, and a clean-up then could remove them.
-                            // The Import button is disabled for the length of an import.
-                            if (findViewById<Button>(R.id.dtedUploadButton)?.isEnabled == true) {
-                                val removed = DtedStore.cleanUnreferencedTiles(this@TakConnectActivity)
-                                if (removed > 0) AppLog.i(TAG, "removed $removed terrain files that no region uses")
-                            }
-                            renderDtedRegions()
+            container.addView(regionRow(
+                title = region.name,
+                titleColour = Color.WHITE,
+                detail = "Imported ${dtedDateFormat.format(java.util.Date(region.importedAtMs))} · " +
+                    "${region.fileCount} files · ${mapSize(region.totalBytes)}",
+            ) {
+                AppLog.v(TAG, "tap: delete DTED region ${region.name} (#${region.id})")
+                androidx.appcompat.app.AlertDialog.Builder(
+                    this@TakConnectActivity, R.style.TakDialogTheme_Destructive)
+                    .setTitle("Delete this terrain region?")
+                    .setMessage("\"${region.name}\" is removed from this controller. " +
+                        "Markers in that area are then less accurate. You must import " +
+                        "the region's .zip file again to get it back.")
+                    .setPositiveButton("Delete") { _, _ ->
+                        DtedStore.deleteRegion(this@TakConnectActivity, region)
+                        // The clean-up that the removed button did: files that no region
+                        // uses, left by an import or a delete that was stopped.
+                        // ⚠ NOT WHILE AN IMPORT RUNS: an import writes its files before
+                        // the region is complete, and a clean-up then could remove them.
+                        // The Import button is disabled for the length of an import.
+                        if (findViewById<Button>(R.id.dtedUploadButton)?.isEnabled == true) {
+                            val removed = DtedStore.cleanUnreferencedTiles(this@TakConnectActivity)
+                            if (removed > 0) AppLog.i(TAG, "removed $removed terrain files that no region uses")
                         }
-                        .setNegativeButton("Cancel", null)
-                        .show()
-                }
+                        renderDtedRegions()
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
             })
-            container.addView(row)
         }
     }
 
@@ -1873,6 +1856,13 @@ class TakConnectActivity : AppCompatActivity() {
             vServerGroup.visibility = android.view.View.GONE
         }
 
+        /** Checks the quality radio that [slot] has saved. */
+        fun checkProfileOf(slot: Int) = when (prefs.getString(vKey(slot, "profile"), "standard")) {
+            "low" -> vProfileGroup.check(R.id.videoProfileLow)
+            "high" -> vProfileGroup.check(R.id.videoProfileHigh)
+            else -> vProfileGroup.check(R.id.videoProfileStandard)
+        }
+
         fun selectedProfile(): String = when (vProfileGroup.checkedRadioButtonId) {
             R.id.videoProfileLow -> "low"
             R.id.videoProfileHigh -> "high"
@@ -1907,11 +1897,7 @@ class TakConnectActivity : AppCompatActivity() {
             if (slot == activeVideoSlot(prefs)) return@setOnCheckedChangeListener
             prefs.edit().putInt(KEY_V_ACTIVE_SLOT, slot).apply()
             mirrorActiveSlot(prefs)
-            when (prefs.getString(vKey(slot, "profile"), "standard")) {
-                "low" -> vProfileGroup.check(R.id.videoProfileLow)
-                "high" -> vProfileGroup.check(R.id.videoProfileHigh)
-                else -> vProfileGroup.check(R.id.videoProfileStandard)
-            }
+            checkProfileOf(slot)
             paintVideoSummary(prefs)
             // The TAK Server and Application Mode summaries both say who receives the video link, and the link follows the ACTIVE
             // slot — so a change here makes both stale on this same screen.
@@ -1924,11 +1910,7 @@ class TakConnectActivity : AppCompatActivity() {
 
         vServerGroup.check(
             if (activeVideoSlot(prefs) == 2) R.id.videoServer2 else R.id.videoServer1)
-        when (prefs.getString(vKey(activeVideoSlot(prefs), "profile"), "standard")) {
-            "low" -> vProfileGroup.check(R.id.videoProfileLow)
-            "high" -> vProfileGroup.check(R.id.videoProfileHigh)
-            else -> vProfileGroup.check(R.id.videoProfileStandard)
-        }
+        checkProfileOf(activeVideoSlot(prefs))
         paintVideoSummary(prefs)
         mirrorActiveSlot(prefs)
     }
@@ -1942,6 +1924,7 @@ class TakConnectActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         takPanel.onResume()
+        if (::airDataPanel.isInitialized) airDataPanel.resume()
         // The avoidance section's values come from a bounded read that gives up. Opening
         // this screen is a pilot asking for them, so ask the aircraft again if any are still
         // unknown — reads only. See DjiObstacleState.refreshIfIncomplete.
@@ -1954,7 +1937,7 @@ class TakConnectActivity : AppCompatActivity() {
         if (DjiSdkBridge.isProductConnected) {
             FlightLimitsController.readAircraft { if (!isDestroyed) renderLimitsReadBack() }
         }
-        val p = getSharedPreferences("takpilot2_tak", MODE_PRIVATE)
+        val p = getSharedPreferences(PREFS, MODE_PRIVATE)
         paintVideoSummary(p)
         mirrorActiveSlot(p)
         // The Application Mode summary is GENERATED from state that the TAK Server and Video Servers screens change, so it
@@ -1971,12 +1954,339 @@ class TakConnectActivity : AppCompatActivity() {
         // there to change exactly what it reports.
         paintTakSummary()
         sdHandler.post(sdTick)
+        calResumed = true
+        syncCalibrationActive()
     }
 
     override fun onPause() {
         super.onPause()
         takPanel.onPause()
+        if (::airDataPanel.isInitialized) airDataPanel.pause()
         sdHandler.removeCallbacks(sdTick)
+        calResumed = false
+        syncCalibrationActive()
+    }
+
+    // ---------------------------------------------------------------- Calibration
+
+    /**
+     * THE CALIBRATION GROUP. Compass, IMU,
+     * Gimbal Auto and Gimbal Adjust. The reads are [SensorCalibration]'s, the words are
+     * [CalibrationProgress]'s, and the refusal is [CalibrationGate]'s.
+     *
+     * ⚠ ONE WAY TO START A CALIBRATION: the card's button, then [CalibrationCheck], then the
+     * confirm dialog, then [CalibrationCheck] AGAIN, then the command. Nothing else here sends
+     * a calibration command.
+     *
+     * The poll and the live picture run only while this group is in view and the screen is in
+     * front ([syncCalibrationActive]).
+     */
+    private val calHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val calTick = object : Runnable {
+        override fun run() {
+            if (DjiSdkBridge.isProductConnected) {
+                SensorCalibration.refresh { runOnUiThread { if (!isDestroyed) renderCalibration() } }
+            } else {
+                renderCalibration()
+            }
+            calHandler.postDelayed(this, 1000)
+        }
+    }
+    private var calActive = false
+    /** Set in onResume and onPause. Not the lifecycle state: inside onResume it still reads
+     *  STARTED, because the RESUMED event comes after onResume returns. */
+    private var calResumed = false
+
+    /** The calibrations that this screen saw run. A result shows only after a run was seen:
+     *  the aircraft keeps "succeeded" or "failed" from an earlier run. */
+    private val calSeenRunning = mutableSetOf<Calibration>()
+    /** The result of a run seen here. It stays until the pilot touches the card again. */
+    private val calResult = mutableMapOf<Calibration, CalibrationProgress.Line>()
+    /** A line this screen set: a refusal, or what the aircraft said to a command. */
+    private val calNotes = mutableMapOf<Calibration, CalibrationProgress.Line>()
+    /** True while [CalibrationCheck] answers. The buttons are disabled for it. */
+    private var calChecking = false
+    /** The live picture of Gimbal Adjust. Made when the group comes into view, removed when it
+     *  goes, so the camera stream has no surface on this screen when it is not seen. */
+    private var calVideo: com.dji.sdk.sample.takpilot2.FpvTextureView? = null
+
+    private fun setupCalibrationSection() {
+        findViewById<Button>(R.id.calCompassButton).setOnClickListener {
+            AppLog.v(TAG, "tap: compass calibration button")
+            // One button: while the compass calibrates it reads Stop. Stop needs no check.
+            if (SensorCalibration.compassRunning) stopCompass() else checkThenConfirm(Calibration.COMPASS)
+        }
+        findViewById<Button>(R.id.calImuButton).setOnClickListener {
+            AppLog.v(TAG, "tap: IMU calibration button"); checkThenConfirm(Calibration.IMU)
+        }
+        findViewById<Button>(R.id.calGimbalButton).setOnClickListener {
+            AppLog.v(TAG, "tap: gimbal calibration button"); checkThenConfirm(Calibration.GIMBAL_AUTO)
+        }
+        val step = CalibrationProgress.ADJUST_STEP
+        val axes = listOf(
+            Triple(SensorCalibration.Axis.ROLL, R.id.calAdjustRollMinus, R.id.calAdjustRollPlus),
+            Triple(SensorCalibration.Axis.PITCH, R.id.calAdjustPitchMinus, R.id.calAdjustPitchPlus),
+            Triple(SensorCalibration.Axis.YAW, R.id.calAdjustYawMinus, R.id.calAdjustYawPlus),
+        )
+        for ((axis, minus, plus) in axes) {
+            findViewById<Button>(minus).setOnClickListener { adjustStep(axis, -step) }
+            findViewById<Button>(plus).setOnClickListener { adjustStep(axis, step) }
+        }
+        findViewById<Button>(R.id.calAdjustReset).setOnClickListener { confirmAdjustReset() }
+        renderCalibration()
+    }
+
+    /** Starts or stops the poll and the live picture. Called on a rail change, resume and pause. */
+    private fun syncCalibrationActive() {
+        val shown = findViewById<View>(R.id.pfTabCalibration)?.visibility == View.VISIBLE
+        val active = shown && calResumed && !isFinishing
+        if (active == calActive) return
+        calActive = active
+        if (active) {
+            calHandler.post(calTick)
+            attachCalVideo()
+        } else {
+            calHandler.removeCallbacks(calTick)
+            detachCalVideo()
+        }
+    }
+
+    private fun attachCalVideo() {
+        if (calVideo != null) return
+        if (Calibration.GIMBAL_ADJUST !in
+            com.dji.sdk.sample.tak.aircraft.ActiveAircraft.profile.calibrations) return
+        val frame = findViewById<android.widget.FrameLayout>(R.id.calAdjustVideo) ?: return
+        calVideo = com.dji.sdk.sample.takpilot2.FpvTextureView(this).also {
+            // Under the level line, which is the frame's last child.
+            frame.addView(it, 0, android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT))
+        }
+    }
+
+    /** Removing the view destroys its surface, and the view takes it off the stream itself. */
+    private fun detachCalVideo() {
+        calVideo?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }
+        calVideo = null
+    }
+
+    private fun calNote(c: Calibration, text: String,
+                        tone: CalibrationProgress.Tone = CalibrationProgress.Tone.WARN) {
+        calNotes[c] = CalibrationProgress.Line(text, tone)
+        renderCalibration()
+    }
+
+    /** The first check, before the dialog. A late answer, after the pilot left, is dropped. */
+    private fun checkThenConfirm(c: Calibration) {
+        if (calChecking) return
+        calNotes.remove(c); calResult.remove(c)
+        askCalibrationGate(c, requireResumed = true) { confirmCalibration(c) }
+    }
+
+    /**
+     * Asks [CalibrationCheck] with the buttons disabled. On the main thread: a refusal goes on
+     * the card of [c], a clear answer runs [onClear]. Nothing happens on a screen that is gone.
+     * [requireResumed]: the answer is also dropped when this screen is no longer in front.
+     */
+    private fun askCalibrationGate(c: Calibration, requireResumed: Boolean, onClear: () -> Unit) {
+        setCalChecking(true)
+        CalibrationCheck.ask(SensorCalibration.anyRunning) { reason ->
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                setCalChecking(false)
+                val left = isFinishing || (requireResumed && !lifecycle.currentState.isAtLeast(
+                    androidx.lifecycle.Lifecycle.State.RESUMED))
+                if (left) {
+                    if (requireResumed) AppLog.i(TAG, "calibration check answered after the pilot left — dropped")
+                    return@runOnUiThread
+                }
+                if (reason != null) calNote(c, reason) else onClear()
+            }
+        }
+    }
+
+    private fun confirmCalibration(c: Calibration) {
+        val (title, message) = when (c) {
+            Calibration.COMPASS -> "Calibrate the compass?" to
+                "Move away from metal, cars and buildings. After you touch Start, hold the " +
+                "aircraft level and turn it 360°. Then point the nose down and turn it 360°.\n\n" +
+                "The motors must stay off."
+            Calibration.IMU -> "Calibrate the IMU?" to
+                "Put the aircraft on dry, level ground. Do not move it unless the app tells you " +
+                "to turn it onto the next side.\n\nYou cannot stop this calibration after it " +
+                "starts. Restart the aircraft when it is done."
+            Calibration.GIMBAL_AUTO -> "Calibrate the gimbal?" to
+                "Put the aircraft on level ground and remove the gimbal cover. The gimbal moves " +
+                "by itself. Do not move the aircraft until it is done."
+            Calibration.GIMBAL_ADJUST -> return
+        }
+        android.app.AlertDialog.Builder(this, R.style.TakDialogTheme_Destructive)
+            .setTitle(title)
+            .setMessage(message)
+            .setPositiveButton("Start") { _, _ ->
+                // ⚠ CHECKED AGAIN AT THE MOMENT OF THE COMMAND: the motors can start while the
+                // dialog is open. Never from a screen the pilot has left.
+                askCalibrationGate(c, requireResumed = false) { sendCalibrationStart(c) }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun sendCalibrationStart(c: Calibration) {
+        calNote(c, "Starting…", CalibrationProgress.Tone.NEUTRAL)
+        val onResult: (String?) -> Unit = { error ->
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                // NOT "done": the aircraft took the command. The progress comes from the poll.
+                if (error == null) calNote(c, "Started. Waiting for the aircraft.", CalibrationProgress.Tone.NEUTRAL)
+                else calNote(c, "The aircraft did not start the calibration.", CalibrationProgress.Tone.FAIL)
+            }
+        }
+        when (c) {
+            Calibration.COMPASS -> SensorCalibration.startCompass(onResult)
+            Calibration.IMU -> SensorCalibration.startImu(onResult)
+            Calibration.GIMBAL_AUTO -> SensorCalibration.startGimbal(onResult)
+            Calibration.GIMBAL_ADJUST -> Unit
+        }
+    }
+
+    private fun stopCompass() {
+        val c = Calibration.COMPASS
+        SensorCalibration.stopCompass { error ->
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                if (error != null) calNote(c, "The aircraft did not stop the calibration.", CalibrationProgress.Tone.FAIL)
+            }
+        }
+    }
+
+    /**
+     * Why Gimbal Adjust may not move now, from the poll's last read of the aircraft. A read
+     * older than 2.5 s ([SensorCalibration.READ_BUDGET_MS]) counts as no read: unknown refuses.
+     */
+    private fun adjustBlockedReason(): String? {
+        val s = SensorCalibration
+        val fresh = s.safetyReadAtMs != 0L &&
+            android.os.SystemClock.elapsedRealtime() - s.safetyReadAtMs <= SensorCalibration.READ_BUDGET_MS
+        return CalibrationGate.reason(DjiSdkBridge.isProductConnected,
+            if (fresh) s.flying else null, if (fresh) s.motorsOn else null, s.anyRunning)
+    }
+
+    private fun adjustStep(axis: SensorCalibration.Axis, step: Double) {
+        val c = Calibration.GIMBAL_ADJUST
+        calNotes.remove(c)
+        adjustBlockedReason()?.let { calNote(c, it); return }
+        if (!CalibrationProgress.adjustAllowed(SensorCalibration.total(axis), step)) {
+            calNote(c, "Limit reached. The total is ±${CalibrationProgress.ADJUST_LIMIT.toInt()}° at most."); return
+        }
+        // A list of one: on success the empty rest repaints the card.
+        sendAdjustSteps(listOf(axis to step))
+    }
+
+    private fun confirmAdjustReset() {
+        val c = Calibration.GIMBAL_ADJUST
+        calNotes.remove(c)
+        adjustBlockedReason()?.let { calNote(c, it); return }
+        android.app.AlertDialog.Builder(this, R.style.TakDialogTheme_Destructive)
+            .setTitle("Reset the gimbal adjust?")
+            .setMessage("Roll, pitch and yaw go back to zero.")
+            .setPositiveButton("Reset") { _, _ ->
+                adjustBlockedReason()?.let { calNote(c, it); return@setPositiveButton }
+                val steps = SensorCalibration.Axis.values().flatMap { axis ->
+                    CalibrationProgress.resetSteps(SensorCalibration.total(axis)).map { axis to it }
+                }
+                sendAdjustSteps(steps)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    /** One command after the other: the SDK takes at most 2 degrees in one. */
+    private fun sendAdjustSteps(steps: List<Pair<SensorCalibration.Axis, Double>>) {
+        val c = Calibration.GIMBAL_ADJUST
+        if (steps.isEmpty() || isDestroyed) { renderCalibration(); return }
+        val (axis, deg) = steps.first()
+        SensorCalibration.adjust(axis, deg) { error ->
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                if (error != null) calNote(c, "The aircraft did not move the gimbal.", CalibrationProgress.Tone.FAIL)
+                else sendAdjustSteps(steps.drop(1))
+            }
+        }
+    }
+
+    private fun setCalChecking(checking: Boolean) {
+        calChecking = checking
+        renderCalibration()
+    }
+
+    /** The line of one card: a running step, else this screen's note, else a result seen here. */
+    private fun calLine(c: Calibration,
+                        line: (Boolean) -> CalibrationProgress.Line): CalibrationProgress.Line {
+        val l = line(c in calSeenRunning)
+        if (l.running) {
+            calSeenRunning += c; calNotes.remove(c); calResult.remove(c)
+            return l
+        }
+        if (c in calSeenRunning && l.text.isNotEmpty()) {
+            calResult[c] = l; calSeenRunning -= c
+        }
+        return calNotes[c] ?: calResult[c] ?: CalibrationProgress.NONE
+    }
+
+    private fun paintCalLine(view: TextView?, line: CalibrationProgress.Line, hideEmpty: Boolean) {
+        view ?: return
+        view.text = line.text
+        view.setTextColor(ContextCompat.getColor(applicationContext, when {
+            line.text == "—" -> R.color.tp_text_tertiary
+            line.tone == CalibrationProgress.Tone.OK -> R.color.tp_state_go
+            line.tone == CalibrationProgress.Tone.WARN -> R.color.tp_state_caution
+            line.tone == CalibrationProgress.Tone.FAIL -> R.color.tp_state_danger
+            else -> R.color.tp_text_secondary
+        }))
+        if (hideEmpty) view.visibility = if (line.text.isEmpty()) View.GONE else View.VISIBLE
+    }
+
+    private fun renderCalibration() {
+        findViewById<View>(R.id.pfTabCalibration) ?: return
+        val s = SensorCalibration
+        val have = com.dji.sdk.sample.tak.aircraft.ActiveAircraft.profile.calibrations
+        fun show(id: Int, on: Boolean) { findViewById<View>(id).visibility = if (on) View.VISIBLE else View.GONE }
+        show(R.id.calNone, have.isEmpty())
+        show(R.id.calCompassCard, Calibration.COMPASS in have)
+        show(R.id.calImuCard, Calibration.IMU in have)
+        show(R.id.calGimbalCard, Calibration.GIMBAL_AUTO in have)
+        show(R.id.calAdjustCard, Calibration.GIMBAL_ADJUST in have)
+        if (Calibration.GIMBAL_ADJUST !in have) detachCalVideo() else if (calActive) attachCalVideo()
+
+        paintCalLine(findViewById(R.id.calCompassState),
+            CalibrationProgress.compassState(s.compassHasError, s.compassCheck), hideEmpty = false)
+        paintCalLine(findViewById(R.id.calCompassStatus),
+            calLine(Calibration.COMPASS) { CalibrationProgress.compass(s.compassStatus, it) }, hideEmpty = true)
+        findViewById<Button>(R.id.calCompassButton).text =
+            if (SensorCalibration.compassRunning) "Stop" else "Calibrate Compass"
+
+        paintCalLine(findViewById(R.id.calImuState), CalibrationProgress.imuState(s.imuCheck), hideEmpty = false)
+        paintCalLine(findViewById(R.id.calImuStatus), calLine(Calibration.IMU) {
+            CalibrationProgress.imu(s.imuState, s.imuProgress, s.imuToDo, s.imuDone, s.imuFailure, it)
+        }, hideEmpty = true)
+
+        paintCalLine(findViewById(R.id.calGimbalStatus),
+            calLine(Calibration.GIMBAL_AUTO) { CalibrationProgress.gimbal(s.gimbalStatus, s.gimbalProgress, it) },
+            hideEmpty = true)
+
+        findViewById<TextView>(R.id.calAdjustRollTotal).text = CalibrationProgress.adjustTotal(s.rollTotal)
+        findViewById<TextView>(R.id.calAdjustPitchTotal).text = CalibrationProgress.adjustTotal(s.pitchTotal)
+        findViewById<TextView>(R.id.calAdjustYawTotal).text = CalibrationProgress.adjustTotal(s.yawTotal)
+        // Only a definite "no" hides the yaw row: an unknown shows it, and the aircraft refuses.
+        show(R.id.calAdjustYawRow, s.yawAdjustSupported != false)
+        paintCalLine(findViewById(R.id.calAdjustStatus),
+            calNotes[Calibration.GIMBAL_ADJUST] ?: CalibrationProgress.NONE, hideEmpty = true)
+
+        for (id in listOf(R.id.calCompassButton, R.id.calImuButton, R.id.calGimbalButton,
+                R.id.calAdjustReset)) {
+            findViewById<Button>(id).isEnabled = !calChecking
+        }
     }
 
     // ---------------------------------------------------------------- 0. Memory Card
@@ -2172,8 +2482,8 @@ class TakConnectActivity : AppCompatActivity() {
         VideoServersPanel.mirrorActiveSlot(prefs)
 
 
-    /** Preference key for one field of one video server slot. */
-    private fun vKey(slot: Int, base: String) = "video_s${slot}_$base"
+    /** Preference key for one field of one video server slot: the one helper, in the panel. */
+    private fun vKey(slot: Int, base: String) = VideoServersPanel.vKey(slot, base)
 
     /** The server the video goes to now: 1 or 2. */
     private fun activeVideoSlot(prefs: android.content.SharedPreferences): Int =
@@ -2211,34 +2521,15 @@ class TakConnectActivity : AppCompatActivity() {
 
         /** Push-to-record needs the microphone at runtime — see onRecordTapped. */
         private const val REQ_MIC_PREFLIGHT = 4101
-        private const val KEY_HOST = "host"
-        private const val KEY_ENROLL_PORT = "enroll_port"
-        private const val KEY_COT_PORT = "cot_port"
-        private const val KEY_USERNAME = "username"
-        private const val KEY_CALLSIGN = "callsign"
-        private const val KEY_CAMERA_POINT = "camera_point"
-        private const val KEY_CHANNELS = "channels"          // CSV of selected channel names
-        private const val KEY_LOGGED_OUT = "logged_out"      // true = user logged out; block auto-reconnect
-        private const val KEY_UID = "uid"
-        private const val KEY_TRUSTSTORE = "truststore_path"
-        private const val KEY_CLIENTCERT = "clientcert_path"
-
-        // ---- Elevated account (cert B). "CHB" = "channel B", distinct from the KEY_V_*
-        // family below, which means "video STREAM config" (RTSP/SRT host/port/codec), a
-        // completely different concept. Cert B reuses KEY_HOST/KEY_ENROLL_PORT/KEY_COT_PORT/
-        // KEY_CALLSIGN from cert A above — one aircraft, one controller, two certificates. ----
-        internal const val KEY_CHB_ENABLED = "chb_enabled"
-        private const val KEY_CHB_USERNAME = "chb_username"
-        private const val KEY_CHB_UID = "chb_uid"
-        private const val KEY_CHB_TRUSTSTORE = "chb_truststore_path"
-        private const val KEY_CHB_CLIENTCERT = "chb_clientcert_path"
-        private const val KEY_CHB_LOGGED_OUT = "chb_logged_out"
+        // The TAK connection keys (host, ports, username, callsign, certificate paths, uid,
+        // and the Elevated account's "chb_*" set) live in TakServerPanel, which owns the
+        // fields that write them. This screen had a second, unused set of the same names.
 
         private const val KEY_V_HOST = "video_host"
         private const val KEY_V_PORT = "video_port"
 
-        /** Companion twin of the instance [vKey], for the migrations below. */
-        private fun slotKey(slot: Int, base: String) = "video_s${slot}_$base"
+        /** The one slot-key helper, [VideoServersPanel.vKey], for the migrations below. */
+        private fun slotKey(slot: Int, base: String) = VideoServersPanel.vKey(slot, base)
 
         /**
          * Moves a single-server configuration into slot 1, once.
@@ -2337,12 +2628,14 @@ class TakConnectActivity : AppCompatActivity() {
         internal const val KEY_AIRCRAFT_LOCKED = "aircraft_config_locked"
         internal const val KEY_TAK_LOCKED = "tak_config_locked"
         internal const val KEY_VIDEO_LOCKED = "video_config_locked"
+        /** The lock of the AirData group. */
+        internal const val KEY_AIRDATA_LOCKED = "airdata_config_locked"
 
         private const val KEY_V_USER = "video_user"
         /** Named constant, not a literal. The save site used a bare "video_pass" while the
          *  restore site did not exist at all — a constant makes the pair impossible to miss. */
         private const val KEY_V_PASS = "video_pass"
-        private const val KEY_V_STREAMID = "video_streamid"
+        internal const val KEY_V_STREAMID = "video_streamid"
         // The plain transport, port-per-protocol, passphrase and advertisement keys
         // (video_transport, video_rtsp_port, video_srt_port, video_srt_passphrase, video_adv_*)
         // had constants here for this screen's own copy of the mirror. That copy is gone — it had

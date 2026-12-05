@@ -255,7 +255,7 @@
          derived once, for everything that must not sit on the column. -->
     <dimen name="flight_left_chrome_clear">80dp</dimen>
 
-    <!-- THE EMERGENCY BROADCAST NOTICE. PER-DEVICE, exactly like the warning
+    <!-- THE BROADCAST OVERRIDE NOTICE. PER-DEVICE, exactly like the warning
          banner's size: the notice sits at the TOP in the gap between the status capsule and the
          EV slider, anchored to the start of that gap and vertically centred on the capsule.
 
@@ -285,7 +285,11 @@
          ⚠ Re-measure all three whenever the status capsule gains or loses a control, or either
          of its two wrap_content text views (the signal "%" and the satellite count) changes
          shape. Nothing here derives itself. -->
-    <dimen name="flight_emergency_notice_margin_start">316dp</dimen>
+    <dimen name="flight_emergency_notice_margin_start">333dp</dimen>
+    <!-- The space between the status capsule and the notice. The flight screen puts the notice
+         at the capsule's measured end plus this; the margin above is only the
+         value before the first layout. -->
+    <dimen name="flight_emergency_notice_gap">8dp</dimen>
     <dimen name="flight_emergency_notice_margin_top">14dp</dimen>
     <!-- 10sp, below the 11sp notice/banner size used elsewhere on this screen, because
          the measurement above left no other way to keep the specified wording out of the EV

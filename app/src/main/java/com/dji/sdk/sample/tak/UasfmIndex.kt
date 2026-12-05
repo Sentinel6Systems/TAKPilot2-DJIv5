@@ -90,12 +90,17 @@ object UasfmIndex {
      */
     fun ceilingFtAt(context: Context, lat: Double, lon: Double): Int? {
         if (!lat.isFinite() || !lon.isFinite()) return null
-        val map = ensureLoaded(context)
+        val map = loaded(context)
         if (map.isEmpty()) return null
         return map[key(gridRowFor(lat), gridColFor(lon))]
     }
 
-    fun hasCoverage(context: Context): Boolean = ensureLoaded(context).isNotEmpty()
+    fun hasCoverage(context: Context): Boolean = loaded(context).isNotEmpty()
+
+    /** The loaded map without the lock once it exists — [cells] is volatile and only ever
+     *  replaced whole. These two run on the 500 ms HUD tick; only the first load, or the first
+     *  after [invalidate], goes through the synchronized [ensureLoaded]. */
+    private fun loaded(context: Context): HashMap<Long, Int> = cells ?: ensureLoaded(context)
 
     /** True if (lat, lon) falls inside the bounds the pilot actually downloaded — lets the UI
      *  distinguish "outside a facility map" from "outside what you downloaded". */

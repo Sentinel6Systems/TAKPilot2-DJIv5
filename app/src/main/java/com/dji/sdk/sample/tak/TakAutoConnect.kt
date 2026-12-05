@@ -24,10 +24,12 @@ import java.util.UUID
 object TakAutoConnect {
     private const val TAG = "TakAutoConnect"
     private const val PREFS = "takpilot2_tak"
-    private const val KEY_HOST = "host"
+    /** Internal: [TakMissionManager] reads the same key for the Elevated client. */
+    internal const val KEY_HOST = "host"
     private const val KEY_COT_PORT = "cot_port"
     private const val KEY_USERNAME = "username"
-    private const val KEY_CALLSIGN = "callsign"
+    /** Internal: [TakDropMarkers] names its pins after it. */
+    internal const val KEY_CALLSIGN = "callsign"
     private const val KEY_UID = "uid"
     private const val KEY_TRUSTSTORE = "truststore_path"
     private const val KEY_CLIENTCERT = "clientcert_path"
@@ -39,9 +41,11 @@ object TakAutoConnect {
     // here: KEY_HOST and the rest above are already duplicated from that Activity. ----
     /** Internal, not private: [AppModeTransition] writes it false on the way into BASIC. */
     internal const val KEY_CHB_ENABLED = "chb_enabled"
-    private const val KEY_CHB_TRUSTSTORE = "chb_truststore_path"
-    private const val KEY_CHB_CLIENTCERT = "chb_clientcert_path"
-    private const val KEY_CHB_LOGGED_OUT = "chb_logged_out"
+    /** Internal: [TakMissionManager] builds the Elevated client from these two. */
+    internal const val KEY_CHB_TRUSTSTORE = "chb_truststore_path"
+    internal const val KEY_CHB_CLIENTCERT = "chb_clientcert_path"
+    /** Internal: [ElevatedChannel], [AppMode] and [AppModeTransition] read it. */
+    internal const val KEY_CHB_LOGGED_OUT = "chb_logged_out"
 
     @Volatile private var attemptedThisProcess = false
 
@@ -121,17 +125,20 @@ object TakAutoConnect {
         }
     }
 
-    fun hasSavedCerts(prefs: android.content.SharedPreferences): Boolean {
-        val ts = prefs.getString(KEY_TRUSTSTORE, "") ?: ""
-        val cc = prefs.getString(KEY_CLIENTCERT, "") ?: ""
-        return ts.isNotEmpty() && cc.isNotEmpty() && File(ts).exists() && File(cc).exists()
-    }
+    fun hasSavedCerts(prefs: android.content.SharedPreferences): Boolean =
+        certFilesExist(prefs, KEY_TRUSTSTORE, KEY_CLIENTCERT)
 
     /** The same check for cert B — the Elevated account. Mirrors [hasSavedCerts]; cert B has
      *  no host of its own, it reuses cert A's (one controller, two certificates). */
-    fun hasSavedVideoCerts(prefs: android.content.SharedPreferences): Boolean {
-        val ts = prefs.getString(KEY_CHB_TRUSTSTORE, "") ?: ""
-        val cc = prefs.getString(KEY_CHB_CLIENTCERT, "") ?: ""
+    fun hasSavedVideoCerts(prefs: android.content.SharedPreferences): Boolean =
+        certFilesExist(prefs, KEY_CHB_TRUSTSTORE, KEY_CHB_CLIENTCERT)
+
+    /** Both paths saved AND both files still on disk — the shared body of the two checks. */
+    private fun certFilesExist(
+        prefs: android.content.SharedPreferences, tsKey: String, ccKey: String,
+    ): Boolean {
+        val ts = prefs.getString(tsKey, "") ?: ""
+        val cc = prefs.getString(ccKey, "") ?: ""
         return ts.isNotEmpty() && cc.isNotEmpty() && File(ts).exists() && File(cc).exists()
     }
 

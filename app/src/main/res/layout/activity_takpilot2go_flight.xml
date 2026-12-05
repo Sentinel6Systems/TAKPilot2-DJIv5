@@ -228,7 +228,7 @@
             android:textStyle="bold" />
     </LinearLayout>
 
-    <!-- Emergency Broadcast notice — PERSISTENT, not the transient fpvNotice above (that
+    <!-- Broadcast Override notice — PERSISTENT, not the transient fpvNotice above (that
          auto-hides after NOTICE_MS; this stays up for the whole window, so it is its own view,
          toggled by TakManager.EmergencyBroadcastListener). It is also the CONTROL while a
          broadcast runs: tap renews for 15 minutes, touch-and-hold stops.
@@ -240,7 +240,7 @@
          through and drop a marker (the same z-order rule the warning banner follows). -->
     <TextView
         android:id="@+id/flightEmergencyBroadcastBanner"
-        android:contentDescription="Emergency Broadcast is running — tap to add 15 minutes, touch and hold to stop"
+        android:contentDescription="Broadcast Override is running — tap to add 15 minutes, touch and hold to stop"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="top|start"

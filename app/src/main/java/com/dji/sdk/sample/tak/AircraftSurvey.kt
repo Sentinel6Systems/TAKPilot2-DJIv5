@@ -62,7 +62,7 @@ object AircraftSurvey {
     private val io = java.util.concurrent.Executors.newSingleThreadExecutor()
 
     /** True when the aircraft is known to be flying. "Not known" is not flying. */
-    private fun flying(): Boolean = TakBridgeHolder.hud()?.isFlying == true
+    private fun flying(): Boolean = TakBridgeHolder.isFlying()
 
     private data class Read(val cls: String, val name: String, val info: DJIKeyInfo<*>,
                             val where: String, val key: DJIKey<*>)

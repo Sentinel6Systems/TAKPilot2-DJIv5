@@ -40,28 +40,35 @@ object StreamDump {
         AppLog.i(TAG, "stream dump armed ($codecExt)")
     }
 
-    /** One encoder output buffer (Annex-B), config buffers included. */
-    @Synchronized
+    /** One encoder output buffer (Annex-B), config buffers included. Called for EVERY encoded
+     *  frame, so the normal, unarmed case returns on the volatile read without taking the
+     *  lock; the armed case re-checks under it. */
     fun frame(buf: ByteBuffer, info: MediaCodec.BufferInfo) {
-        val out = raw ?: return
-        if (rawBytes > LIMIT) return
-        val d = buf.duplicate()
-        val bytes = ByteArray(d.remaining())
-        d.get(bytes)
-        runCatching {
-            out.write(bytes)
-            index?.write("${bytes.size} ${info.presentationTimeUs} ${info.flags}\n".toByteArray())
+        if (raw == null) return
+        synchronized(this) {
+            val out = raw ?: return
+            if (rawBytes > LIMIT) return
+            val d = buf.duplicate()
+            val bytes = ByteArray(d.remaining())
+            d.get(bytes)
+            runCatching {
+                out.write(bytes)
+                index?.write("${bytes.size} ${info.presentationTimeUs} ${info.flags}\n".toByteArray())
+            }
+            rawBytes += bytes.size
         }
-        rawBytes += bytes.size
     }
 
-    /** One SRT payload of MPEG-TS packets, before encryption. */
-    @Synchronized
+    /** One SRT payload of MPEG-TS packets, before encryption. Same unlocked fast path as
+     *  [frame]. */
     fun ts(bytes: ByteArray) {
-        val out = ts ?: return
-        if (tsBytes > LIMIT) return
-        runCatching { out.write(bytes) }
-        tsBytes += bytes.size
+        if (ts == null) return
+        synchronized(this) {
+            val out = ts ?: return
+            if (tsBytes > LIMIT) return
+            runCatching { out.write(bytes) }
+            tsBytes += bytes.size
+        }
     }
 
     @Synchronized

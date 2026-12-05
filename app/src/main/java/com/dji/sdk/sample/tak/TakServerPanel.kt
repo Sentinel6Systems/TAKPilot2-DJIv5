@@ -137,10 +137,10 @@ class TakServerPanel(
                 // Track it, so connectionListener can correct this line if the link later drops
                 // while the pilot is sitting on this screen.
                 trackedCallsign = callsign.text.toString().trim().ifEmpty { "sUAS" }
-                setStatus("Connected. The aircraft position is sent to TAK.", ContextCompat.getColor(applicationContext, R.color.tp_state_go))
+                setStatus("Connected. The aircraft position is sent to TAK.", R.color.tp_state_go)
             }
             prefs.getBoolean(KEY_LOGGED_OUT, false) ->
-                setStatus("Logged out. Type the host, the username and the password to sign in.", ContextCompat.getColor(applicationContext, R.color.tp_text_secondary))
+                setStatus("Logged out. Type the host, the username and the password to sign in.", R.color.tp_text_secondary)
             hasSavedCerts(prefs) -> {
                 // ⚠ NO DIAL FROM HERE ANY MORE. As a screen of its own this code
                 // dialled when it opened. It is now part of Pre-Flight, whose onResume calls
@@ -149,9 +149,9 @@ class TakServerPanel(
                 // publishes for the same uid. One dial, from the host. This line only says so,
                 // and connectionListener paints the result.
                 trackedCallsign = callsign.text.toString().trim().ifEmpty { "sUAS" }
-                setStatus("Connecting again with the saved enrollment…", ContextCompat.getColor(applicationContext, R.color.tp_text_secondary))
+                setStatus("Connecting again with the saved enrollment…", R.color.tp_text_secondary)
             }
-            else -> setStatus("Not connected.", ContextCompat.getColor(applicationContext, R.color.tp_text_secondary))
+            else -> setStatus("Not connected.", R.color.tp_text_secondary)
         }
 
         findViewById<Button>(R.id.takConnectButton).setOnClickListener {
@@ -173,7 +173,7 @@ class TakServerPanel(
             if (!SafeName.isValid(cs)) {
                 setStatus("The callsign takes letters, digits, - and _ only. " +
                     "Not allowed: ${SafeName.badChars(cs)}.",
-                    ContextCompat.getColor(applicationContext, R.color.tp_state_danger))
+                    R.color.tp_state_danger)
                 setConnectBusy(false)
                 return@setOnClickListener
             }
@@ -183,7 +183,7 @@ class TakServerPanel(
             if (TakManager.getInstance().isConnected) {
                 val savedCallsign = prefs.getString(KEY_CALLSIGN, "sUAS") ?: "sUAS"
                 if (cs == savedCallsign) {
-                    setStatus("Already connected.", ContextCompat.getColor(applicationContext, R.color.tp_state_go))
+                    setStatus("Already connected.", R.color.tp_state_go)
                     setConnectBusy(false)
                     return@setOnClickListener
                 }
@@ -208,7 +208,7 @@ class TakServerPanel(
             }
             if (h.isEmpty() || u.isEmpty() || p.isEmpty()) {
                 setStatus("The first enrollment needs the host, the username and the password.",
-                    ContextCompat.getColor(applicationContext, R.color.tp_state_danger))
+                    R.color.tp_state_danger)
                 setConnectBusy(false)
                 return@setOnClickListener
             }
@@ -222,7 +222,9 @@ class TakServerPanel(
             // guarded — a throw from the closing socket must NOT abort the logout (that crash was
             // why logout never stuck). clearEnrollment + the logged-out flag always run.
             runCatching { VideoStreamerHolder.stop() }
-            runCatching { TakBridgeHolder.stop() }
+            // In flight the bridge is kept: it sends nothing with TAK disconnected, and the
+            // flight log continues in the same file (design decision).
+            runCatching { TakBridgeHolder.stopUnlessMotorsOn("log out") }
             runCatching { TakManager.getInstance().disconnect() }
             runCatching { TakForegroundService.stop(applicationContext) }
             runCatching { clearEnrollment(prefs) }
@@ -235,9 +237,9 @@ class TakServerPanel(
             runCatching { findViewById<EditText>(R.id.takVideoUsername).setText("") }
             runCatching { findViewById<EditText>(R.id.takVideoPassword).setText("") }
             runCatching { findViewById<android.widget.LinearLayout>(R.id.takVideoChannelsList).removeAllViews() }
-            setVideoChannelStatus("", ContextCompat.getColor(applicationContext, R.color.tp_text_secondary))
+            setVideoChannelStatus("", R.color.tp_text_secondary)
             setStatus("Logged out. Type the host, the username and the password to sign in as a different user.",
-                ContextCompat.getColor(applicationContext, R.color.tp_text_secondary))
+                R.color.tp_text_secondary)
         }
 
         setupVideoChannelSection(prefs, host, enrollPort, cotPort)
@@ -275,18 +277,18 @@ class TakServerPanel(
     private fun changeCallsignWhileConnected(
         prefs: android.content.SharedPreferences, oldCallsign: String, newCallsign: String,
     ) {
-        val danger = ContextCompat.getColor(applicationContext, R.color.tp_state_danger)
+        val danger = R.color.tp_state_danger
         if (VideoStreamerHolder.isActive) {
             setStatus("Stop LIVE before you change the callsign.", danger)
             return
         }
-        if (TakBridgeHolder.hud()?.isFlying == true) {
+        if (TakBridgeHolder.isFlying()) {
             setStatus("The aircraft is flying. Land before you change the callsign.", danger)
             return
         }
         if (TakAutoConnect.connecting) {
             setStatus("A connection attempt is in progress. Touch the button again in a moment.",
-                ContextCompat.getColor(applicationContext, R.color.tp_state_unknown))
+                R.color.tp_state_unknown)
             return
         }
         AppLog.i(TAG, "callsign changed while connected — reconnecting with the saved enrollment")
@@ -295,7 +297,7 @@ class TakServerPanel(
         trackedCallsign = newCallsign
         if (TakAutoConnect.reconnect(applicationContext)) {
             setStatus("Callsign changed to \"$newCallsign\". Connecting again…",
-                ContextCompat.getColor(applicationContext, R.color.tp_state_unknown))
+                R.color.tp_state_unknown)
         } else {
             setStatus("The callsign is saved, but the connection did not start again. " +
                 "Touch the button again.", danger)
@@ -344,19 +346,15 @@ class TakServerPanel(
         if (!NetworkStatus.hasInternet(activity)) {
             AppLog.w(TAG, "enroll aborted — no validated network")
             setStatus("No network connection. Connect to Wi-Fi or mobile data, then try again.",
-                ContextCompat.getColor(applicationContext, R.color.tp_state_danger))
+                R.color.tp_state_danger)
             setConnectBusy(false)
             return
         }
-        setStatus("Enrolling with $host:$enrollPort …", ContextCompat.getColor(applicationContext, R.color.tp_text_secondary))
+        setStatus("Enrolling with $host:$enrollPort …", R.color.tp_text_secondary)
 
         // Stable pilot uid persisted across restarts.
         val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
-        var uid = prefs.getString(KEY_UID, "") ?: ""
-        if (uid.isEmpty()) {
-            uid = "TAKPilot2-" + UUID.randomUUID().toString().substring(0, 8)
-            prefs.edit().putString(KEY_UID, uid).apply()
-        }
+        val uid = operatorUid(prefs)
         // The drone gets its own distinct uid so it shows as a separate air track.
         val droneUid = "$uid-DRONE"
 
@@ -370,7 +368,7 @@ class TakServerPanel(
                             .putString(KEY_CLIENTCERT, clientCertPath)
                             .putBoolean(KEY_LOGGED_OUT, false)   // new enrollment → allow auto-reconnect again
                             .apply()
-                        runOnUiThread { setStatus("Enrolled. Connecting …", ContextCompat.getColor(applicationContext, R.color.tp_text_secondary)) }
+                        runOnUiThread { setStatus("Enrolled. Connecting …", R.color.tp_text_secondary) }
                         // connectWithCerts re-enables the button on its way through, but
                         // it can also throw (an unreadable keystore, a TakClient constructor
                         // failure) — and this runs on a worker thread, where nothing would
@@ -383,14 +381,14 @@ class TakServerPanel(
                             AppLog.e(TAG, "connect after enrollment failed: ${it.message}", it)
                             runOnUiThread {
                                 setStatus("Enrolled, but the connection failed: ${it.message}",
-                                    ContextCompat.getColor(applicationContext, R.color.tp_state_danger))
+                                    R.color.tp_state_danger)
                             }
                             setConnectBusy(false)
                         }
                     }
 
                     override fun onError(error: String) {
-                        runOnUiThread { setStatus("Error: $error", ContextCompat.getColor(applicationContext, R.color.tp_state_danger)) }
+                        runOnUiThread { setStatus("Error: $error", R.color.tp_state_danger) }
                         setConnectBusy(false)
                     }
                 })
@@ -416,7 +414,7 @@ class TakServerPanel(
             // (trying) and let connectionListener paint the answer when the socket reports it.
             // "Unknown" is its own state here, per the standing rule — not a guess either way.
             setStatus("Connecting to $host:$cotPort as \"$droneCallsign\"…",
-                ContextCompat.getColor(applicationContext, R.color.tp_state_unknown))
+                R.color.tp_state_unknown)
             // Both async routes (fresh enrolment and saved-cert reconnect) end here, so this is
             // the one place the Connect button comes back for a successful attempt.
             setConnectBusy(false)
@@ -436,6 +434,15 @@ class TakServerPanel(
      */
     @Volatile private var trackedCallsign: String? = null
 
+    /** The stable pilot uid, persisted across restarts: made and saved the first time. */
+    private fun operatorUid(prefs: android.content.SharedPreferences): String {
+        val saved = prefs.getString(KEY_UID, "") ?: ""
+        if (saved.isNotEmpty()) return saved
+        val uid = "TAKPilot2-" + UUID.randomUUID().toString().substring(0, 8)
+        prefs.edit().putString(KEY_UID, uid).apply()
+        return uid
+    }
+
     /** Reconnect using saved certs + saved server settings, no UI entry needed. */
     private fun reconnectFromSaved(prefs: android.content.SharedPreferences, droneCallsign: String) {
         val host = prefs.getString(KEY_HOST, "") ?: ""
@@ -443,13 +450,9 @@ class TakServerPanel(
         val cotPort = prefs.getInt(KEY_COT_PORT, 8089)
         val ts = prefs.getString(KEY_TRUSTSTORE, "") ?: ""
         val cc = prefs.getString(KEY_CLIENTCERT, "") ?: ""
-        var uid = prefs.getString(KEY_UID, "") ?: ""
-        if (uid.isEmpty()) {
-            uid = "TAKPilot2-" + UUID.randomUUID().toString().substring(0, 8)
-            prefs.edit().putString(KEY_UID, uid).apply()
-        }
+        val uid = operatorUid(prefs)
         if (host.isEmpty() || ts.isEmpty() || cc.isEmpty()) {
-            setStatus("The saved enrollment is not complete. Enroll again.", ContextCompat.getColor(applicationContext, R.color.tp_state_danger))
+            setStatus("The saved enrollment is not complete. Enroll again.", R.color.tp_state_danger)
             setConnectBusy(false)
             return
         }
@@ -462,7 +465,7 @@ class TakServerPanel(
                 AppLog.e(TAG, "reconnect from saved enrollment failed: ${it.message}", it)
                 runOnUiThread {
                     setStatus("Could not connect: ${it.message}",
-                        ContextCompat.getColor(applicationContext, R.color.tp_state_danger))
+                        R.color.tp_state_danger)
                 }
                 setConnectBusy(false)
             }
@@ -529,7 +532,7 @@ class TakServerPanel(
         if (!NetworkStatus.hasInternet(activity)) {
             AppLog.w(TAG, "Elevated enroll aborted — no validated network")
             setVideoChannelStatus("No network connection. Connect to Wi-Fi or mobile data, then try again.",
-                ContextCompat.getColor(applicationContext, R.color.tp_state_danger))
+                R.color.tp_state_danger)
             return
         }
         val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
@@ -539,7 +542,7 @@ class TakServerPanel(
             prefs.edit().putString(KEY_CHB_UID, uid).apply()
         }
         setVideoChannelStatus("Enrolling the Elevated account with $host:$enrollPort …",
-            ContextCompat.getColor(applicationContext, R.color.tp_text_secondary))
+            R.color.tp_text_secondary)
         Thread {
             TakCertEnroller.enroll(host, enrollPort, username, password, uid, filesDir, "tak_video_",
                 object : TakCertEnroller.EnrollmentCallback {
@@ -552,7 +555,7 @@ class TakServerPanel(
                             .apply()
                         runOnUiThread {
                             setVideoChannelStatus("Enrolled. Connecting …",
-                                ContextCompat.getColor(applicationContext, R.color.tp_text_secondary))
+                                R.color.tp_text_secondary)
                         }
                         // Same reasoning as the cert A path: this runs on a worker thread, so a
                         // throw here reaches nothing but Android's default handler.
@@ -562,7 +565,7 @@ class TakServerPanel(
                             AppLog.e(TAG, "Elevated connect after enrollment failed: ${it.message}", it)
                             runOnUiThread {
                                 setVideoChannelStatus("Enrolled, but the connection failed: ${it.message}",
-                                    ContextCompat.getColor(applicationContext, R.color.tp_state_danger))
+                                    R.color.tp_state_danger)
                             }
                         }
                     }
@@ -571,7 +574,7 @@ class TakServerPanel(
                         AppLog.w(TAG, "Elevated account enrollment failed: $error")
                         runOnUiThread {
                             setVideoChannelStatus("Error: $error",
-                                ContextCompat.getColor(applicationContext, R.color.tp_state_danger))
+                                R.color.tp_state_danger)
                         }
                     }
                 })
@@ -606,7 +609,7 @@ class TakServerPanel(
             // "Connecting", not "connected": the socket is being dialled on its own thread and
             // nothing has answered yet. The channel list that follows is the proof it works.
             setVideoChannelStatus("Elevated account: connecting …",
-                ContextCompat.getColor(applicationContext, R.color.tp_state_unknown))
+                R.color.tp_state_unknown)
             refreshVideoChannels()
         }
     }
@@ -624,7 +627,7 @@ class TakServerPanel(
                     AppLog.e(TAG, "Elevated reconnect from saved enrollment failed: ${it.message}", it)
                     runOnUiThread {
                         setVideoChannelStatus("Could not connect the Elevated account: ${it.message}",
-                            ContextCompat.getColor(applicationContext, R.color.tp_state_danger))
+                            R.color.tp_state_danger)
                     }
                 }
         }.start()
@@ -662,10 +665,10 @@ class TakServerPanel(
         AppLog.i(TAG, "Elevated account enrollment cleared")
     }
 
-    private fun setVideoChannelStatus(text: String, color: Int) {
+    private fun setVideoChannelStatus(text: String, @androidx.annotation.ColorRes colour: Int) {
         findViewById<TextView>(R.id.takVideoChannelStatus)?.let {
             it.text = text
-            it.setTextColor(color)
+            it.setTextColor(ContextCompat.getColor(applicationContext, colour))
         }
     }
 
@@ -711,7 +714,7 @@ class TakServerPanel(
         ) {
             // ⚠ DO NOT RE-DIAL A CONNECTION THAT IS ALREADY UP. This runs on every onCreate,
             // and a reconnect tears the Elevated socket down and re-dials it — which also ends
-            // a running Emergency Broadcast. A pilot opening this screen to read a channel must
+            // a running Broadcast Override. A pilot opening this screen to read a channel must
             // change nothing on the wire.
             if (TakManager.getInstance().isVideoChannelConnected) {
                 // ⚠ BUT THE LIST STILL HAS TO BE READ.
@@ -724,11 +727,11 @@ class TakServerPanel(
                 // unreported on exactly that path. Reading is an HTTPS GET on a worker; it
                 // touches no socket of ours.
                 setVideoChannelStatus("Elevated account connected.",
-                    ContextCompat.getColor(applicationContext, R.color.tp_state_go))
+                    R.color.tp_state_go)
                 refreshVideoChannels()
             } else {
                 setVideoChannelStatus("Reconnecting the Elevated account …",
-                    ContextCompat.getColor(applicationContext, R.color.tp_text_secondary))
+                    R.color.tp_text_secondary)
                 reconnectVideoFromSaved(prefs)
             }
         }
@@ -745,7 +748,7 @@ class TakServerPanel(
                 // Out); switching back on reconnects from the same saved certs.
                 ElevatedChannel.clear()
                 setVideoChannelStatus("The Elevated account is off. The video link goes out on the Standard account again.",
-                    ContextCompat.getColor(applicationContext, R.color.tp_text_secondary))
+                    R.color.tp_text_secondary)
             } else if (hasSavedVideoCerts(prefs)) {
                 reconnectVideoFromSaved(prefs)
             }
@@ -759,7 +762,7 @@ class TakServerPanel(
             val p = videoPassword.text.toString()
             if (h.isEmpty() || u.isEmpty() || p.isEmpty()) {
                 setVideoChannelStatus("The Elevated account needs the host (above), its username and its password.",
-                    ContextCompat.getColor(applicationContext, R.color.tp_state_danger))
+                    R.color.tp_state_danger)
                 return@setOnClickListener
             }
             enrollAndConnectVideo(h, ep, cp, u, p)
@@ -786,31 +789,17 @@ class TakServerPanel(
         latestVideoChannels = channels
         if (channels.isEmpty()) {
             setVideoChannelStatus("This server has no channels for the Elevated account.",
-                ContextCompat.getColor(applicationContext, R.color.tp_text_secondary))
+                R.color.tp_text_secondary)
             return
         }
         checkChannelOverlap()
         updatingVideoChannels = true
         for (ch in channels) {
-            val row = android.widget.CheckBox(activity).apply {
-                text = TakMissionManager.channelLabel(ch)
-                // ⚠ LOCKED IS NOT DISABLED — the same rule as the Standard rows above. Dimming
-                // the tick hides which channels are on, and that is the one thing a pilot opens
-                // this screen to read.
-                setTextColor(ContextCompat.getColor(applicationContext,
-                    if (takConfigLocked()) R.color.tp_text_secondary else R.color.tp_text_primary))
-                isChecked = ch.active
-                isClickable = !takConfigLocked()
-                isFocusable = !takConfigLocked()
-                buttonTintList = android.content.res.ColorStateList.valueOf(
-                    ContextCompat.getColor(applicationContext, R.color.tp_accent))
-                setOnCheckedChangeListener { _, checked ->
-                    if (updatingVideoChannels) return@setOnCheckedChangeListener
-                    ch.active = checked
-                    pushElevatedActiveChannels()
-                }
-            }
-            list.addView(row)
+            // ⚠ LOCKED IS NOT DISABLED — the same rule as the Standard rows. Dimming the tick
+            // hides which channels are on, and that is the one thing a pilot opens this screen
+            // to read. See [channelRow].
+            list.addView(channelRow(TakMissionManager.channelLabel(ch), ch,
+                repainting = { updatingVideoChannels }) { pushElevatedActiveChannels() })
         }
         updatingVideoChannels = false
     }
@@ -832,18 +821,18 @@ class TakServerPanel(
     private fun pushElevatedActiveChannels() {
         val bits = latestVideoChannels.filter { it.active && it.bitpos >= 0 }.map { it.bitpos }
         setVideoChannelStatus("Sending the active channels of the Elevated account (${bits.size})…",
-            ContextCompat.getColor(applicationContext, R.color.tp_text_secondary))
+            R.color.tp_text_secondary)
         TakMissionManager.setElevatedActiveChannels(activity, bits) { ok ->
             if (ok) {
                 AppLog.i(TAG, "Elevated active channels -> ${bits.size} channel(s)")
                 setVideoChannelStatus(
                     "The server accepted the active channels of the Elevated account (${bits.size}). " +
                         "This applies to every controller on that account.",
-                    ContextCompat.getColor(applicationContext, R.color.tp_state_go))
+                    R.color.tp_state_go)
             } else {
                 AppLog.w(TAG, "the server refused the Elevated channel change")
                 setVideoChannelStatus("The server refused the change.",
-                    ContextCompat.getColor(applicationContext, R.color.tp_state_danger))
+                    R.color.tp_state_danger)
             }
             // Re-read either way: on success to confirm what the server actually holds, on
             // failure because the boxes now show something the server did not accept. The same
@@ -871,8 +860,7 @@ class TakServerPanel(
             // clear it the moment the server is corrected.
             if (overlapWarningShown) {
                 overlapWarningShown = false
-                setVideoChannelStatus("", ContextCompat.getColor(
-                    applicationContext, R.color.tp_text_secondary))
+                setVideoChannelStatus("", R.color.tp_text_secondary)
             }
             return
         }
@@ -880,16 +868,17 @@ class TakServerPanel(
         AppLog.w(TAG, "Standard and Elevated accounts share active channel(s): $shared")
         setVideoChannelStatus("The Standard and Elevated accounts are both in channel ${shared.joinToString()}. " +
             "Everyone in that channel gets the video. Correct this on the server.",
-            ContextCompat.getColor(applicationContext, R.color.tp_state_danger))
+            R.color.tp_state_danger)
     }
 
     /** True while takVideoChannelStatus holds the overlap warning, so checkChannelOverlap can
      *  retract its own line and nothing else's. */
     private var overlapWarningShown = false
 
-    private fun setStatus(text: String, color: Int) {
+    /** The connection line, in the colour token [colour]. */
+    private fun setStatus(text: String, @androidx.annotation.ColorRes colour: Int) {
         status.text = text
-        status.setTextColor(color)
+        status.setTextColor(ContextCompat.getColor(applicationContext, colour))
     }
 
     /**
@@ -935,45 +924,55 @@ class TakServerPanel(
             return
         }
         for (ch in channels) {
-            val row = android.widget.CheckBox(activity).apply {
-                // Two-way is the normal case and gets no label — a note on every row is
-                // noise, and the exception is what a pilot needs to see.
-                text = when {
-                    ch.canSend && ch.canReceive -> ch.name
-                    ch.canReceive -> "${ch.name} - Rx Only"
-                    ch.canSend -> "${ch.name} - Tx Only"
-                    else -> "${ch.name} - no direction"
-                }
-                // Secondary text is the only hint that the row is locked. The tick stays
-                // full contrast, because the tick is the information.
-                setTextColor(androidx.core.content.ContextCompat.getColor(
-                    applicationContext,
-                    if (takConfigLocked()) R.color.tp_text_secondary else R.color.tp_text_primary))
-                // Enabled for every channel. See the note above: the box is `active`, and a
-                // receive-only channel is still one a pilot may want on or off.
-                // ⚠ THE LOCK STOPS A CHANGE, NOT THE READING. The rows still follow the
-                // server while locked — a pilot must always be able to SEE the scope of this
-                // aircraft. The lock exists to stop an accidental change, not to hide the truth.
-                //
-                // ⚠ LOCKED IS NOT DISABLED. isEnabled=false greys the tick as well as the row,
-                // and a pilot then cannot tell a checked box from an unchecked one — which
-                // defeats the paragraph above. The row stays at full contrast and stops taking
-                // touches instead. The check box keeps its own tint for the same reason.
-                isChecked = ch.active
-                isClickable = !takConfigLocked()
-                isFocusable = !takConfigLocked()
-                buttonTintList = android.content.res.ColorStateList.valueOf(
-                    androidx.core.content.ContextCompat.getColor(
-                        applicationContext, R.color.tp_accent))
-                setOnCheckedChangeListener { _, checked ->
-                    if (updatingChannels) return@setOnCheckedChangeListener
-                    ch.active = checked
-                    pushActiveChannels()
-                }
+            // Two-way is the normal case and gets no label — a note on every row is
+            // noise, and the exception is what a pilot needs to see.
+            val label = when {
+                ch.canSend && ch.canReceive -> ch.name
+                ch.canReceive -> "${ch.name} - Rx Only"
+                ch.canSend -> "${ch.name} - Tx Only"
+                else -> "${ch.name} - no direction"
             }
-            list.addView(row)
+            // Enabled for every channel. See the note above: the box is `active`, and a
+            // receive-only channel is still one a pilot may want on or off.
+            list.addView(channelRow(label, ch, repainting = { updatingChannels }) { pushActiveChannels() })
         }
         checkChannelOverlap()
+    }
+
+    /**
+     * One channel row of either account: a check box that is the channel's `active` flag.
+     * [onToggle] runs after a pilot's touch; a change while [repainting] is true is the list
+     * being set from server data, and is not sent back.
+     */
+    private fun channelRow(
+        label: String,
+        ch: TakMissionClient.Channel,
+        repainting: () -> Boolean,
+        onToggle: () -> Unit,
+    ): android.widget.CheckBox = android.widget.CheckBox(activity).apply {
+        text = label
+        // Secondary text is the only hint that the row is locked. The tick stays
+        // full contrast, because the tick is the information.
+        setTextColor(ContextCompat.getColor(applicationContext,
+            if (takConfigLocked()) R.color.tp_text_secondary else R.color.tp_text_primary))
+        // ⚠ THE LOCK STOPS A CHANGE, NOT THE READING. The rows still follow the
+        // server while locked — a pilot must always be able to SEE the scope of this
+        // aircraft. The lock exists to stop an accidental change, not to hide the truth.
+        //
+        // ⚠ LOCKED IS NOT DISABLED. isEnabled=false greys the tick as well as the row,
+        // and a pilot then cannot tell a checked box from an unchecked one — which
+        // defeats the paragraph above. The row stays at full contrast and stops taking
+        // touches instead. The check box keeps its own tint for the same reason.
+        isChecked = ch.active
+        isClickable = !takConfigLocked()
+        isFocusable = !takConfigLocked()
+        buttonTintList = android.content.res.ColorStateList.valueOf(
+            ContextCompat.getColor(applicationContext, R.color.tp_accent))
+        setOnCheckedChangeListener { _, checked ->
+            if (repainting()) return@setOnCheckedChangeListener
+            ch.active = checked
+            onToggle()
+        }
     }
 
     /**
@@ -1049,7 +1048,7 @@ class TakServerPanel(
                     setStatus(
                         if (callsign != null) "Connected. The aircraft position is sent as \"$callsign\"."
                         else "Connected.",
-                        ContextCompat.getColor(applicationContext, R.color.tp_state_go),
+                        R.color.tp_state_go,
                     )
                     refreshChannels()
                     onChanged()
@@ -1059,7 +1058,7 @@ class TakServerPanel(
                     // screen the pilot has not asked to connect from yet.
                     AppLog.w(TAG, "TAK not connected — retrying")
                     setStatus("Not connected. The app tries again. Check the server settings and the enrollment.",
-                        ContextCompat.getColor(applicationContext, R.color.tp_state_danger))
+                        R.color.tp_state_danger)
                     onChanged()
                 }
             }
@@ -1085,7 +1084,7 @@ class TakServerPanel(
     private fun followCallsignInVideo(
         prefs: android.content.SharedPreferences, oldCallsign: String?, newCallsign: String,
     ) {
-        if (prefs.getBoolean("video_config_locked", false)) return
+        if (prefs.getBoolean(TakConnectActivity.KEY_VIDEO_LOCKED, false)) return
         val edit = prefs.edit()
         var changed = false
         for (slot in 1..2) {
@@ -1113,8 +1112,8 @@ class TakServerPanel(
         private const val KEY_HOST = "host"
         private const val KEY_ENROLL_PORT = "enroll_port"
         private const val KEY_COT_PORT = "cot_port"
-        private const val KEY_USERNAME = "username"
-        private const val KEY_CALLSIGN = "callsign"
+        internal const val KEY_USERNAME = "username"
+        internal const val KEY_CALLSIGN = "callsign"
         private const val KEY_CAMERA_POINT = "camera_point"
         private const val KEY_CHANNELS = "channels"
         private const val KEY_LOGGED_OUT = "logged_out"
@@ -1122,7 +1121,11 @@ class TakServerPanel(
         private const val KEY_TRUSTSTORE = "truststore_path"
         private const val KEY_CLIENTCERT = "clientcert_path"
 
-        // ---- Elevated account (cert B). "CHB" = "channel B". ----
+        // ---- Elevated account (cert B). "CHB" = "channel B", distinct from the KEY_V_*
+        // family in TakConnectActivity, which means "video STREAM config" (RTSP/SRT
+        // host/port/codec), a completely different concept. Cert B reuses KEY_HOST/
+        // KEY_ENROLL_PORT/KEY_COT_PORT/KEY_CALLSIGN from cert A above — one aircraft, one
+        // controller, two certificates. ----
         internal const val KEY_CHB_ENABLED = "chb_enabled"
         private const val KEY_CHB_USERNAME = "chb_username"
         private const val KEY_CHB_UID = "chb_uid"

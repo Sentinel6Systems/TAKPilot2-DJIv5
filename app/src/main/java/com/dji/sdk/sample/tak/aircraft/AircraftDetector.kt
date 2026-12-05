@@ -28,7 +28,13 @@ object AircraftDetector {
 
     private val holder = Any()
     @Volatile private var productType: String? = null
+
+    /** The name of the SDK's product type, null before the aircraft answers. Read-only. */
+    val currentProductType: String? get() = productType
     @Volatile private var cameraType: String? = null
+
+    /** The name of the main camera's type, null before the camera answers. Read-only. */
+    val currentCameraType: String? get() = cameraType
 
     /** From DjiSdkBridge.onProductConnect. */
     fun onProductConnected() {

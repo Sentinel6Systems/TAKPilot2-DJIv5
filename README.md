@@ -30,21 +30,28 @@ aircraft that is not in the table shows as "Unknown aircraft".
   and a sensor point of interest where the camera's crosshair meets the terrain.
 - **Live video** from the controller screen to a media server over RTSP or SRT, with the
   stream address advertised in the aircraft's CoT so TAK clients can open it. An
-  **Emergency Broadcast** control pushes the link to every channel for a bounded time.
+  **Broadcast Override** control pushes the link to every channel for a bounded time.
 - **AR overlay**: TAK markers drawn on the video at their geographic position, using
   DTED terrain for ground contacts; crosshair marker drops; an accuracy cue.
 - **Antenna-aim arc**: shows where the aircraft is from the controller, and goes red when
   the controller's compass is not reliable.
 - **Terrain and airspace**: DTED import (levels 0–5, one .zip for each region) for the
-  overlay and the look-point; FAA UAS Facility Map ceilings on the mini-map.
+  overlay and the look-point; FAA UAS Facility Map ceilings on the mini-map; the FAA
+  airspace class and the facility-map ceiling at the takeoff point on the ENTER FLIGHT card,
+  and an airspace line on the flight screen.
 - **Offline map**: with your own tile server set as the custom map, the map of a circle
   around a point you choose is saved on the controller for use with no network.
-- **Flight tools**: a flight record (CSV/GPX), a warning banner in plain words, RTH
+- **Flight log**: one CSV file for each flight, in the column format that AirData UAV reads
+  (position, heights, speed, attitude, gimbal, batteries, signal, photos, video, warnings),
+  in `Downloads/TAKPilot2/flightLog`. It can be uploaded to AirData by hand or, in a build
+  with an AirData application key, automatically after the flight (see *Build*).
+- **Flight tools**: a warning banner in plain words, RTH
   with cancel, obstacle-sensing edge display, vision-assist camera views, camera and
   gimbal controls on the controller's buttons, an accessory panel for the AL1 light and
   AS1 speaker (including recorded voice messages and push-to-talk).
-- **Pre-Flight** on one page: a rail at the left selects the group (aircraft, TAK, video,
-  map and terrain), and the aircraft group shows the values the aircraft holds.
+- **Pre-Flight** on one page: a rail at the left selects the group (aircraft, memory card,
+  calibration, TAK, video, map data, AirData, speaker, application mode), and the aircraft
+  group shows the values the aircraft holds.
 - **Field Guide** in the app, in tabs that follow Pre-Flight and the flight screen, written
   for the pilot; `tools/generate_field_guide_md.py`
   prints it as Markdown from the source.
@@ -69,25 +76,30 @@ included). minSdk 24, target/compile SDK 35, `arm64-v8a` only.
 2. **Put the key where the build reads it.** Copy `app/dji-key.properties.example` to
    `app/dji-key.properties` and paste the key. The file is git-ignored. Without it the
    app builds but SDK registration fails.
-3. **Install the secret guard** (recommended):
+3. **AirData upload** (optional): the automatic upload of the flight log needs an AirData
+   application key, which AirData gives to developers on request. Copy
+   `app/airdata.properties.example` to `app/airdata.properties` and put the key after
+   `AIRDATA_APP_KEY=`. The file is git-ignored. Without it the AirData group in Pre-Flight
+   says it waits for an AirData app key and sends nothing; the flight log is still written.
+4. **Install the secret guard** (recommended):
 
    ```
    cp tools/pre-commit .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit
    ```
 
    It refuses a commit that stages a key, a keystore or a credential-looking value.
-4. **Build and test:**
+5. **Build and test:**
 
    ```
    ./gradlew :app:testReleaseUnitTest
    ./gradlew :app:assembleDebug
    ```
 
-5. **Release signing** (optional): create `app/keystore.properties` with `storeFile`,
+6. **Release signing** (optional): create `app/keystore.properties` with `storeFile`,
    `storePassword`, `keyAlias` and `keyPassword`. It is git-ignored. `assembleRelease`
    then signs the APK and copies the R8 mapping file to `releases/` (also git-ignored),
    named by version, so a crash trace from a fielded build can be read back.
-6. **Install on the controller:** `tools/install.sh` bumps `versionCode`, builds the
+7. **Install on the controller:** `tools/install.sh` bumps `versionCode`, builds the
    release, installs it over ADB and confirms the version from the device.
 
 The CI workflow in `.github/workflows/build.yml` runs the unit tests, a release assembly

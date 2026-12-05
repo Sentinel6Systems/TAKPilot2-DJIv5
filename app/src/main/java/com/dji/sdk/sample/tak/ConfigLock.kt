@@ -55,11 +55,16 @@ object ConfigLock {
         apply(activity, fieldIds, locked)
         afterChange(locked)
 
+        /** The pref, the fields, then [afterChange] — in that order on every path. */
+        fun setLocked(v: Boolean) {
+            prefs.edit().putBoolean(prefKey, v).apply()
+            apply(activity, fieldIds, v)
+            afterChange(v)
+        }
+
         box.setOnCheckedChangeListener { _, isChecked ->
             if (isChecked) {
-                prefs.edit().putBoolean(prefKey, true).apply()
-                apply(activity, fieldIds, true)
-                afterChange(true)
+                setLocked(true)
                 AppLog.v(TAG, "config locked: $prefKey")
                 return@setOnCheckedChangeListener
             }
@@ -75,9 +80,7 @@ object ConfigLock {
             // text; that follows from the "tick alone" decision above, recorded so it is not
             // mistaken for an oversight.
             if (!AppMode.unlockNeedsConfirmation(prefs)) {
-                prefs.edit().putBoolean(prefKey, false).apply()
-                apply(activity, fieldIds, false)
-                afterChange(false)
+                setLocked(false)
                 AppLog.i(TAG, "config unlocked (Basic mode, no confirmation): $prefKey")
                 return@setOnCheckedChangeListener
             }
@@ -94,9 +97,7 @@ object ConfigLock {
             }
             UnlockConfirm.show(activity, confirmTitle, confirmBody, "Unlock",
                 onCancelled = revert) {
-                prefs.edit().putBoolean(prefKey, false).apply()
-                apply(activity, fieldIds, false)
-                afterChange(false)
+                setLocked(false)
                 AppLog.i(TAG, "config UNLOCKED: $prefKey")
             }
         }

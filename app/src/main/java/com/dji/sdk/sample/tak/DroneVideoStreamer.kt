@@ -152,10 +152,15 @@ class DroneVideoStreamer(
          */
         fun pushUrl(): String = when (transport) {
             VideoTransport.RTSP -> "rtsp://$host:$rtspPort/${streamPath()}"
-            VideoTransport.SRT ->
-                if (username.isEmpty()) "srt://$host:$srtPort/publish:${streamPath()}"
-                else "srt://$host:$srtPort/publish:${streamPath()}:$username:$password"
+            VideoTransport.SRT -> srtPushUrl(password)
         }
+
+        /** The SRT push form with [secret] in the password's place — the real password for
+         *  [pushUrl], the mask for [urlSafe]. One shape, so the preview cannot drift from the
+         *  address actually dialled. */
+        private fun srtPushUrl(secret: String): String =
+            if (username.isEmpty()) "srt://$host:$srtPort/publish:${streamPath()}"
+            else "srt://$host:$srtPort/publish:${streamPath()}:$username:$secret"
 
         /** The port the PUSH uses. The login is [username] either way. */
         val pushPort: Int get() =
@@ -185,17 +190,28 @@ class DroneVideoStreamer(
          * same colon trap as [pushUrl] therefore applies — a colon in the video password has no
          * escape in either direction.
          */
-        fun advertiseUrl(): String {
+        fun advertiseUrl(): String =
+            advertiseUrlWith(advertisePass, advertisePassphrase, encodeCreds = true)
+
+        /**
+         * The advertised address with [pass] and [phrase] in the secrets' places — the real
+         * ones for [advertiseUrl], the masks for [advertiseUrlSafe]. [encodeCreds] url-encodes
+         * the RTSP credentials, which the real address needs and the preview never did.
+         */
+        private fun advertiseUrlWith(pass: String, phrase: String, encodeCreds: Boolean): String {
             if (!advertiseEnabled) return ""
             val h = advertiseHost.ifEmpty { host }
             return when (advertiseTransport) {
                 VideoTransport.RTSP -> {
-                    val cred = if (advertiseUser.isNotEmpty())
-                        "${enc(advertiseUser)}:${enc(advertisePass)}@" else ""
+                    val cred = when {
+                        advertiseUser.isEmpty() -> ""
+                        encodeCreds -> "${enc(advertiseUser)}:${enc(pass)}@"
+                        else -> "$advertiseUser:$pass@"
+                    }
                     "rtsp://$cred$h:$advertisePort/${streamPath()}?tcp"
                 }
                 VideoTransport.SRT ->
-                    "srt://$h:$advertiseSrtPort?streamid=${srtReadStreamId()}${srtReadPhrase()}"
+                    "srt://$h:$advertiseSrtPort?streamid=${srtReadStreamId(pass)}${srtReadPhrase(phrase)}"
             }
         }
 
@@ -206,9 +222,9 @@ class DroneVideoStreamer(
          * with no authentication must not be asked for an empty one, because MediaMTX reads the
          * trailing colons as a real, empty user and refuses the connection.
          */
-        private fun srtReadStreamId(): String =
+        private fun srtReadStreamId(pass: String): String =
             if (advertiseUser.isEmpty()) "read:${streamPath()}"
-            else "read:${streamPath()}:$advertiseUser:$advertisePass"
+            else "read:${streamPath()}:$advertiseUser:$pass"
 
         /**
          * `&passphrase=…`, or nothing at all.
@@ -217,8 +233,8 @@ class DroneVideoStreamer(
          * empty value asks for encryption with an empty key, which a server with no passphrase
          * refuses just as firmly as a wrong one.
          */
-        private fun srtReadPhrase(): String =
-            if (advertisePassphrase.isEmpty()) "" else "&passphrase=$advertisePassphrase"
+        private fun srtReadPhrase(phrase: String): String =
+            if (phrase.isEmpty()) "" else "&passphrase=$phrase"
         /**
          * The URL preview shown in Pre-Flight, with the password masked.
          *
@@ -237,9 +253,7 @@ class DroneVideoStreamer(
             val who = if (username.isEmpty()) "" else "$username:$secret@"
             return when (transport) {
                 VideoTransport.RTSP -> "rtsp://$who$host:$rtspPort/${streamPath()}?tcp"
-                VideoTransport.SRT ->
-                    if (username.isEmpty()) "srt://$host:$srtPort/publish:${streamPath()}"
-                    else "srt://$host:$srtPort/publish:${streamPath()}:$username:$secret"
+                VideoTransport.SRT -> srtPushUrl(secret)
             }
         }
         /**
@@ -251,25 +265,11 @@ class DroneVideoStreamer(
          * "(NONE)" rather than the same `***`, for the reason [urlSafe] gives: a mask that
          * cannot tell "set" from "unset" cannot answer the question the preview exists for.
          */
-        fun advertiseUrlSafe(): String {
-            if (!advertiseEnabled) return ""
-            val h = advertiseHost.ifEmpty { host }
-            return when (advertiseTransport) {
-                VideoTransport.RTSP -> {
-                    val cred = if (advertiseUser.isEmpty()) "" else
-                        "$advertiseUser:${if (advertisePass.isEmpty()) "(NO PASSWORD)" else "***"}@"
-                    "rtsp://$cred$h:$advertisePort/${streamPath()}?tcp"
-                }
-                VideoTransport.SRT -> {
-                    val id = if (advertiseUser.isEmpty()) "read:${streamPath()}" else
-                        "read:${streamPath()}:$advertiseUser:" +
-                            (if (advertisePass.isEmpty()) "(NO PASSWORD)" else "***")
-                    val phrase =
-                        if (advertisePassphrase.isEmpty()) "" else "&passphrase=***"
-                    "srt://$h:$advertiseSrtPort?streamid=$id$phrase"
-                }
-            }
-        }
+        fun advertiseUrlSafe(): String = advertiseUrlWith(
+            pass = if (advertisePass.isEmpty()) "(NO PASSWORD)" else "***",
+            phrase = if (advertisePassphrase.isEmpty()) "" else "***",
+            encodeCreds = false,
+        )
 
         private fun enc(s: String): String =
             java.net.URLEncoder.encode(s, "UTF-8").replace("+", "%20")
@@ -357,8 +357,9 @@ class DroneVideoStreamer(
     fun start(): Boolean {
         stopped = false
         paramsSet = false
-        StreamDump.armIfRequested(context,
-            if (VideoCodec.fromPref(config.codec).isHevc) "h265" else "h264")
+        // The outbound codec, parsed once for the dump, the SRT mux and the encoder.
+        val outCodec = VideoCodec.fromPref(config.codec)
+        StreamDump.armIfRequested(context, if (outCodec.isHevc) "h265" else "h264")
 
         // ⚠ SRT carries the credentials inside the stream id, and the colon separates its
         // parts. A password with a colon produces a stream id the server reads wrongly.
@@ -398,7 +399,7 @@ class DroneVideoStreamer(
                 // stream sent without this is muxed under the wrong stream type and no viewer
                 // decodes it. RTSP learns it from the VPS instead.
                 setVideoCodec(
-                    if (VideoCodec.fromPref(config.codec).isHevc) com.pedro.common.VideoCodec.H265
+                    if (outCodec.isHevc) com.pedro.common.VideoCodec.H265
                     else com.pedro.common.VideoCodec.H264)
                 if (config.srtPassphrase.isNotEmpty()) {
                     setPassphrase(config.srtPassphrase, EncryptionType.AES128)
@@ -419,7 +420,7 @@ class DroneVideoStreamer(
         val enc = ScreenCaptureEncoder(
             context, projection,
             StreamProfile.fromPref(config.profile),
-            VideoCodec.fromPref(config.codec),
+            outCodec,
             onEncoded = { buf, info -> onEncodedFrame(buf, info) },
             onParamsReady = { s, p, v -> onEncoderParamsReady(s, p, v) },
             // The encoder used to die silently (drain-thread codec error, or the system
@@ -663,8 +664,12 @@ object VideoStreamerHolder {
      *  flight-screen LIVE pill) reflects real streaming state, not just the start/stop call. */
     @JvmField
     var onStateChanged: Runnable? = null
+    /** One main-thread handler for every post below. Lazy so nothing Android is touched until
+     *  the first post. */
+    private val mainHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+
     private fun notifyState() {
-        android.os.Handler(android.os.Looper.getMainLooper()).post { onStateChanged?.run() }
+        mainHandler.post { onStateChanged?.run() }
     }
 
     /**
@@ -684,9 +689,9 @@ object VideoStreamerHolder {
         if (saved.isNullOrEmpty() || saved == "original") "standard" else saved
 
     private fun buildConfig(context: Context): DroneVideoStreamer.VideoConfig? {
-        val p = context.getSharedPreferences("takpilot2_tak", Context.MODE_PRIVATE)
+        val p = context.getSharedPreferences(TakConnectActivity.PREFS, Context.MODE_PRIVATE)
         val host = p.getString("video_host", "") ?: ""
-        val streamId = p.getString("video_streamid", "") ?: ""
+        val streamId = p.getString(TakConnectActivity.KEY_V_STREAMID, "") ?: ""
         if (host.isEmpty() || streamId.isEmpty()) return null
         return DroneVideoStreamer.VideoConfig(
             host = host,
@@ -749,7 +754,7 @@ object VideoStreamerHolder {
                 // Reconnect window expired — DroneVideoStreamer already released its own
                 // encoder/transcoder/client; our job is to drop the reference and tear down
                 // the foreground service + projection it doesn't own.
-                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                mainHandler.post {
                     if (streamer !== self) {
                         AppLog.i("VideoStreamerHolder", "stale give-up from a replaced streamer — ignoring")
                         return@post

@@ -45,26 +45,6 @@ object ArSettings {
     }
 
     /**
-     * Which category an inbound contact belongs to.
-     *
-     * Ordering matters — the checks run most-specific first:
-     *  1. **Weather** by uid prefix. METAR markers are `a-u-G`, indistinguishable by type from a
-     *     pilot-placed "unknown" marker, so the gateway's stable `METAR-<ICAO>` uid is the only
-     *     reliable discriminator.
-     *  2. **Aircraft** by the CoT type's third field being `A` (air) rather than `G` (ground) —
-     *     e.g. `a-f-A-C-F` for a civil fixed-wing from the ADS-B gateway.
-     *  3. Otherwise the existing ground split: a bare `a-{f,h,n,u}-G` is a placed marker,
-     *     anything longer is an entity reporting its own position.
-     */
-    /**
-     * True for a CoT type whose battle dimension is GROUND (`a-?-G-…`), i.e. something that is
-     * by definition standing on the terrain.
-     *
-     * Used to pick the altitude source in [ArOverlayView]: for these, DTED under the contact
-     * beats the contact's own reported altitude. Same `type` grammar [categoryFor] parses —
-     * position 2 is the dimension, `A` air / `G` ground / `S` surface / `U` subsurface.
-     */
-    /**
      * ADS-B ceiling: air traffic reported ABOVE this is not drawn, on the map or in AR.
      *
      * A UAS operating below 400ft AGL cannot be deconflicted from an airliner at altitude, so
@@ -134,13 +114,43 @@ object ArSettings {
     fun resetAimOffsets(context: Context) = saveAimOffsets(
         context, TakBridgeHolder.DEFAULT_PITCH_OFFSET, TakBridgeHolder.DEFAULT_BEARING_OFFSET)
 
-    fun isGroundAffiliation(type: String?): Boolean {
-        val parts = type?.split("-").orEmpty()
-        return parts.size >= 3 && parts[0] == "a" && parts[2] == "G"
+    /**
+     * True for a CoT type whose battle dimension is GROUND (`a-?-G-…`), i.e. something that is
+     * by definition standing on the terrain.
+     *
+     * Used to pick the altitude source in [ArOverlayView]: for these, DTED under the contact
+     * beats the contact's own reported altitude. Same `type` grammar [categoryFor] parses —
+     * position 2 is the dimension, `A` air / `G` ground / `S` surface / `U` subsurface.
+     */
+    fun isGroundAffiliation(type: String?): Boolean = cotDimensionIs(type, 'G')
+
+    /**
+     * True when [type] is an atom (`a-…`) whose third field is exactly [dim] — the test
+     * `type.split("-")` then `parts[0] == "a" && parts[2] == "<dim>"` made, without building
+     * the list. It runs for every contact on every AR frame. [isAboveAirTrafficCeiling] keeps
+     * [TakMapMarkers.isAirTrack], the rule the map shares, so the two cannot drift apart.
+     */
+    private fun cotDimensionIs(type: String?, dim: Char): Boolean {
+        if (type == null || type.length < 4 || type[0] != 'a' || type[1] != '-') return false
+        val second = type.indexOf('-', 2)
+        if (second < 0) return false
+        val at = second + 1
+        return at < type.length && type[at] == dim && (at + 1 == type.length || type[at + 1] == '-')
     }
 
     /**
-     * Which category an inbound contact belongs to. Most-specific first: weather by uid, then
+     * Which category an inbound contact belongs to.
+     *
+     * Ordering matters — the checks run most-specific first:
+     *  1. **Weather** by uid prefix. METAR markers are `a-u-G`, indistinguishable by type from a
+     *     pilot-placed "unknown" marker, so the gateway's stable `METAR-<ICAO>` uid is the only
+     *     reliable discriminator.
+     *  2. **Aircraft** by the CoT type's third field being `A` (air) rather than `G` (ground) —
+     *     e.g. `a-f-A-C-F` for a civil fixed-wing from the ADS-B gateway.
+     *  3. Otherwise the existing ground split: a bare `a-{f,h,n,u}-G` is a placed marker,
+     *     anything longer is an entity reporting its own position.
+     *
+     * Most-specific first: weather by uid, then
      * aircraft by type, then a LIVE CLIENT — a person or a machine that reports its own
      * position is a POSITION, whatever its type. The parser sets that flag
      * (CotParser.isLiveClient). Without the test a CloudTAK user (`a-f-G-E-V-C`) passed the
@@ -151,8 +161,7 @@ object ArSettings {
      */
     fun categoryFor(uid: String?, type: String?, liveClient: Boolean): Category {
         if (uid != null && uid.startsWith(METAR_UID_PREFIX)) return Category.WEATHER
-        val parts = type?.split("-").orEmpty()
-        if (parts.size >= 3 && parts[0] == "a" && parts[2] == "A") return Category.AIRCRAFT
+        if (cotDimensionIs(type, 'A')) return Category.AIRCRAFT
         if (liveClient) return Category.OTHER_POSITIONS
         return if (TakMapMarkers.milMarkerRes(type) != null) {
             Category.OTHER_MARKERS

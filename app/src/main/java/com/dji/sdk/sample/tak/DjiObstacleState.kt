@@ -244,12 +244,18 @@ object DjiObstacleState {
         // only when the aircraft says it is flying, and the view's near threshold keeps a
         // normal hover above it. A reading of 0 means "no reading", as in the ring.
         mmToMeters(data.upwardObstacleDistance)?.let { next[Face.UP] = it }
-        if (TakBridgeHolder.hud()?.isFlying == true)
+        if (TakBridgeHolder.isFlying())
             mmToMeters(data.downwardObstacleDistance)?.let { next[Face.DOWN] = it }
+        // Listeners are told only when what they read moved. Every perception push used to
+        // notify, and the flight screen answered each one with a full-screen redraw of the
+        // obstacle overlay over the video — mostly for an identical (often empty) picture on
+        // the ground. Every other field here notifies on its own change, so nothing is missed.
+        val wasSensing = sensingAircraft
         if (ring.isNotEmpty() || data.upwardObstacleDistance > 0) sensingAircraft = true
+        val changed = next != faces || sensingAircraft != wasSensing
         faces = next
         next.entries.minByOrNull { it.value }?.let { logNearIfNotable(it.key, it.value) }
-        notifyChanged()
+        if (changed) notifyChanged()
     }
 
     /** Nearest obstacle on any face in metres, or null if nothing is reporting. */

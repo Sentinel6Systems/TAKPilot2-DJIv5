@@ -261,6 +261,13 @@ object SpeakerTalk {
         notifyChanged()
     }
 
+    /** The answer to each live frame is not used. One object for all of them: a frame goes out
+     *  every 40 ms while the pilot talks, and this was allocated per frame. */
+    private val ignoreResult = object : CommonCallbacks.CompletionCallback {
+        override fun onSuccess() {}
+        override fun onFailure(error: IDJIError) {}
+    }
+
     private fun buildPipeline() {
         val rec = AudioRecordHandler.getInstance()
         rec.init()
@@ -277,11 +284,7 @@ object SpeakerTalk {
             sentFrames++
             io?.post {
                 if (!talking && !draining) return@post
-                MegaphoneManager.getInstance().sendRealTimeDataToMegaphone(data, size,
-                    object : CommonCallbacks.CompletionCallback {
-                        override fun onSuccess() {}
-                        override fun onFailure(error: IDJIError) {}
-                    })
+                MegaphoneManager.getInstance().sendRealTimeDataToMegaphone(data, size, ignoreResult)
             }
         })
         rec.setDataCallBack(SourceDataCallback { data, _ ->
@@ -371,8 +374,13 @@ object SpeakerTalk {
         io = null
     }
 
+    /** Its OWN main-looper Handler, deliberately not [ui]: [start] clears every pending
+     *  message on [ui] to abandon an old tail, and that must not swallow a state notice that is
+     *  already on its way to the screen. Held once rather than made per call. */
+    private val notifier = Handler(android.os.Looper.getMainLooper())
+
     private fun notifyChanged() {
         val cb = onChanged ?: return
-        Handler(android.os.Looper.getMainLooper()).post { cb() }
+        notifier.post { cb() }
     }
 }

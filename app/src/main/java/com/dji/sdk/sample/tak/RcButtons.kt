@@ -16,7 +16,8 @@ import dji.v5.manager.KeyManager
  * screen is FED through [onC1]. Armed by the flight screen while it is up, disarmed when it
  * goes — the holder is this object, so a stale activity cannot keep the listen alive.
  *
- * C1 is the IR toggle, beside L3. C2 centres the gimbal pan (design decision).
+ * C1 is the IR toggle, beside L3. C2 centres the gimbal: the pan on the M30 series, the tilt
+ * on the Matrice 4 series (design decision).
  * C4 is a DIAL on the M30's controller, the first DJI RC Plus, and zooms the tele
  * there (`KeyScrollWheel`). C3 is listened and logged only; a function waits for a decision. The keys are `DJIRemoteControllerKey`'s, not
  * `RemoteControllerKey`'s — checked against the 5.18 jar with javap.
@@ -39,7 +40,7 @@ object RcButtons {
      */
     @Volatile var onShutter: (() -> Unit)? = null
 
-    /** Fed on the DOWN edge of C2: centre the gimbal pan. On the SDK's thread. */
+    /** Fed on the DOWN edge of C2: centre the gimbal. On the SDK's thread. */
     @Volatile var onC2: (() -> Unit)? = null
 
     /** Fed with each C4 dial report (`KeyScrollWheel`): notches, signed. M30 tele zoom. */
@@ -59,7 +60,7 @@ object RcButtons {
         }
         DJIRemoteControllerKey.KeyCustomButton2Down.create().listen(holder) { down ->
             if (down == true) {
-                AppLog.i(TAG, "controller button C2 — centre the gimbal pan")
+                AppLog.i(TAG, "controller button C2 — centre the gimbal")
                 onC2?.invoke()
             }
         }

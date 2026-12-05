@@ -99,3 +99,17 @@ internal fun lensPointingOffset(
     thermalPitchDeg: Double,
 ): Pair<Double, Double> =
     if (lens == CameraLens.IR) Pair(thermalYawDeg, thermalPitchDeg) else Pair(0.0, 0.0)
+
+/**
+ * The camera pitch the geometry uses: the gimbal's reported pitch times the aircraft's scale,
+ * plus the offsets (the pilot's calibration and the live lens's own). Negative = down. Pure.
+ * A scale that is not a positive number is taken as 1.
+ */
+internal fun correctedPitch(reportedDeg: Double, scale: Double, offsetDeg: Double): Double {
+    val k = if (scale.isFinite() && scale > 0.0) scale else 1.0
+    // NEVER PAST STRAIGHT DOWN OR STRAIGHT UP. With a scale
+    // above 1 a camera at 88 deg down came out at 90.4, and CameraSlantPoint takes anything past
+    // 90 for "no line to walk": the look point, the range and a dropped marker went to its
+    // fallback point 300 m away along the bearing.
+    return (reportedDeg * k + offsetDeg).coerceIn(-90.0, 90.0)
+}

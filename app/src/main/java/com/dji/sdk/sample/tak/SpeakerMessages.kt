@@ -95,9 +95,31 @@ object SpeakerMessages {
         if (!d.exists()) d.mkdirs()
         // An earlier test harness recorded into slot 0, outside SLOTS, so it could never
         // overwrite a real message. The harness is gone; this clears anything it left behind.
-        File(d, "message_s0.opus").delete()
-        File(d, "take_s0.part").delete()
+        // Once per process: nothing writes slot 0 any more, and every fileFor/saved/all came
+        // through here, so the two deletes ran on each of those calls.
+        if (!legacyCleared) {
+            legacyCleared = true
+            File(d, "message_s0.opus").delete()
+            File(d, "take_s0.part").delete()
+        }
         return d
+    }
+
+    @Volatile private var legacyCleared = false
+
+    /** The atomic swap both [store] and [importFrom] end with: the real name only ever holds
+     *  a complete file. False when the rename failed (the caller deletes the part). */
+    private fun swapIn(part: File, target: File): Boolean {
+        if (target.exists()) target.delete()
+        return part.renameTo(target)
+    }
+
+    /** The slot's metadata, written AFTER the file is in place — see [store]. */
+    private fun writeMeta(context: Context, slot: Int, durationMs: Long) {
+        prefs(context).edit()
+            .putLong(mKey(slot, "duration_ms"), durationMs)
+            .putLong(mKey(slot, "recorded_at"), System.currentTimeMillis())
+            .apply()
     }
 
     /**
@@ -187,16 +209,12 @@ object SpeakerMessages {
             source.copyTo(part, overwrite = true)
             // Atomic swap, the same discipline DtedStore uses: a half-written message is never
             // visible under the real name.
-            if (target.exists()) target.delete()
-            if (!part.renameTo(target)) {
+            if (!swapIn(part, target)) {
                 part.delete()
                 AppLog.w(TAG, "slot $slot: rename failed")
                 return false
             }
-            prefs(context).edit()
-                .putLong(mKey(slot, "duration_ms"), durationMs)
-                .putLong(mKey(slot, "recorded_at"), System.currentTimeMillis())
-                .apply()
+            writeMeta(context, slot, durationMs)
             AppLog.i(TAG, "slot $slot stored: ${target.length()}B ${durationMs}ms " +
                 "(${target.length() % PACKET_BYTES} bytes past a whole packet)")
             true
@@ -352,14 +370,10 @@ object SpeakerMessages {
         val part = File(target.parentFile, target.name + ".part")
         return try {
             part.writeBytes(bytes)
-            if (target.exists()) target.delete()
-            if (!part.renameTo(target)) { part.delete(); return "Could not save the message" }
+            if (!swapIn(part, target)) { part.delete(); return "Could not save the message" }
             val label = Regex("\"label\"\\s*:\\s*\"([^\"]*)\"").find(text)?.groupValues?.get(1)
             if (!label.isNullOrBlank()) saveLabel(context, slot, label)
-            prefs(context).edit()
-                .putLong(mKey(slot, "duration_ms"), durationFromBytes(bytes.size.toLong()))
-                .putLong(mKey(slot, "recorded_at"), System.currentTimeMillis())
-                .apply()
+            writeMeta(context, slot, durationFromBytes(bytes.size.toLong()))
             AppLog.i(TAG, "slot $slot imported: '${label}' ${bytes.size}B")
             null
         } catch (t: Throwable) {

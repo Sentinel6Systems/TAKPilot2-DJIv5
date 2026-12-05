@@ -34,6 +34,15 @@ object TakMissionManager {
 
     private val io = java.util.concurrent.Executors.newSingleThreadExecutor()
 
+    /** Runs [work] on [io] and hands its result to [cb] on the main thread — the one shape every
+     *  Mission API call below has. */
+    private fun <T> bg(work: () -> T, cb: (T) -> Unit) {
+        io.execute {
+            val r = work()
+            handler.post { cb(r) }
+        }
+    }
+
     fun init(context: Context) {
         appContext = context.applicationContext
         joinedFeed = appContext!!.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -46,10 +55,7 @@ object TakMissionManager {
 
     /** List feeds on the server (background). Result posted to [cb] on the main thread. */
     fun listFeeds(cb: (List<TakMissionClient.Feed>) -> Unit) {
-        io.execute {
-            val feeds = client()?.listFeeds() ?: emptyList()
-            handler.post { cb(feeds) }
-        }
+        bg({ client()?.listFeeds() ?: emptyList() }, cb)
     }
 
     /** Join (subscribe to) a feed, then pull its contents. [cb](success). */
@@ -85,28 +91,19 @@ object TakMissionManager {
     fun createFeed(name: String, description: String?, defaultRole: String = "MISSION_SUBSCRIBER",
                    group: String? = null, cb: (Boolean) -> Unit) {
         val uid = TakManager.getInstance().uid ?: run { cb(false); return }
-        io.execute {
-            val ok = client()?.createFeed(name, uid, description, defaultRole, group) == true
-            handler.post { cb(ok) }
-        }
+        bg({ client()?.createFeed(name, uid, description, defaultRole, group) == true }, cb)
     }
 
     /** List the channels/groups this cert can scope a feed to (background). */
     fun listGroups(cb: (List<String>) -> Unit) {
-        io.execute {
-            val groups = client()?.listGroups() ?: emptyList()
-            handler.post { cb(groups) }
-        }
+        bg({ client()?.listGroups() ?: emptyList() }, cb)
     }
 
     /** Pull the channels/groups the logged-in user belongs to (deduped) for the TAK Setup picker. */
     /** The channels this certificate has, with direction and active state. Background, result
      *  on the main thread. */
     fun listChannels(cb: (List<TakMissionClient.Channel>) -> Unit) {
-        io.execute {
-            val chans = client()?.listChannels() ?: emptyList()
-            handler.post { cb(chans) }
-        }
+        bg({ client()?.listChannels() ?: emptyList() }, cb)
     }
 
     /**
@@ -123,18 +120,21 @@ object TakMissionManager {
      */
     fun listElevatedChannels(context: Context, cb: (List<TakMissionClient.Channel>?) -> Unit) {
         if (!hasElevatedEnrollment(context)) { cb(null); return }
-        io.execute {
-            val chans = elevatedClient(context)?.listChannels() ?: emptyList()
-            handler.post { cb(chans) }
-        }
+        bg({ elevatedClient(context)?.listChannels() ?: emptyList() }, cb)
     }
 
     /** True when an Elevated certificate is saved. Cheap — reads preferences, opens nothing. */
-    fun hasElevatedEnrollment(context: Context): Boolean {
+    fun hasElevatedEnrollment(context: Context): Boolean = elevatedCerts(context) != null
+
+    /** The Elevated enrollment's (host, truststore path, client-cert path), or null when any of
+     *  the three is missing. The one read behind [hasElevatedEnrollment] and [elevatedClient]. */
+    private fun elevatedCerts(context: Context): Triple<String, String, String>? {
         val p = context.getSharedPreferences(TakConnectActivity.PREFS, Context.MODE_PRIVATE)
-        return !(p.getString("host", "") ?: "").isEmpty() &&
-            !(p.getString("chb_truststore_path", "") ?: "").isEmpty() &&
-            !(p.getString("chb_clientcert_path", "") ?: "").isEmpty()
+        val host = p.getString(TakAutoConnect.KEY_HOST, "") ?: ""
+        val ts = p.getString(TakAutoConnect.KEY_CHB_TRUSTSTORE, "") ?: ""
+        val cc = p.getString(TakAutoConnect.KEY_CHB_CLIENTCERT, "") ?: ""
+        if (host.isEmpty() || ts.isEmpty() || cc.isEmpty()) return null
+        return Triple(host, ts, cc)
     }
 
     /**
@@ -161,26 +161,20 @@ object TakMissionManager {
             handler.post { cb(false) }
             return
         }
-        io.execute {
-            val ok = elevatedClient(context)?.setActiveChannels(bitpos) == true
-            handler.post { cb(ok) }
-        }
+        bg({ elevatedClient(context)?.setActiveChannels(bitpos) == true }, cb)
     }
 
     /**
      * A Mission API client on the ELEVATED certificate, or null when none is enrolled. Worker
      * thread only — it opens a TLS connection.
      *
-     * ⚠ The preference keys are literals here because they are private constants of
-     * [TakConnectActivity]. If one moves there, move it here. Cert B has no host of its own: it
-     * reuses cert A's, because it is the same controller under a second certificate.
+     * ⚠ The preference keys are [TakAutoConnect]'s, which carries the same names as
+     * [TakConnectActivity]'s private constants. If one moves there, move it here. Cert B has no
+     * host of its own: it reuses cert A's, because it is the same controller under a second
+     * certificate.
      */
     private fun elevatedClient(context: Context): TakMissionClient? {
-        val p = context.getSharedPreferences(TakConnectActivity.PREFS, Context.MODE_PRIVATE)
-        val host = p.getString("host", "") ?: ""
-        val ts = p.getString("chb_truststore_path", "") ?: ""
-        val cc = p.getString("chb_clientcert_path", "") ?: ""
-        if (host.isEmpty() || ts.isEmpty() || cc.isEmpty()) return null
+        val (host, ts, cc) = elevatedCerts(context) ?: return null
         return TakMissionClient.fromCert(host, API_PORT, ts, P12_PASSWORD, cc, P12_PASSWORD)
     }
 
@@ -195,8 +189,8 @@ object TakMissionManager {
 
     /** The enrollment's fixed .p12 password — the value TakCertEnroller writes the files with
      *  (its DEFAULT_P12_PASSWORD) and TakConnectActivity connects with. Not a secret: the file
-     *  is the credential. */
-    private const val P12_PASSWORD = TakCertEnroller.DEFAULT_P12_PASSWORD
+     *  is the credential. Internal: the one copy for every connect in this package. */
+    internal const val P12_PASSWORD = TakCertEnroller.DEFAULT_P12_PASSWORD
 
     /**
      * Sets the active channels for this certificate.
@@ -205,10 +199,7 @@ object TakMissionManager {
      * off. ⚠ It applies to the certificate, thus to every controller enrolled as this user.
      */
     fun setActiveChannels(bitpos: List<Int>, cb: (Boolean) -> Unit) {
-        io.execute {
-            val ok = client()?.setActiveChannels(bitpos) == true
-            handler.post { cb(ok) }
-        }
+        bg({ client()?.setActiveChannels(bitpos) == true }, cb)
     }
 
     /** Delete a feed the drone created (owner-only on the server). [cb](success). */
@@ -276,15 +267,16 @@ object TakMissionManager {
      * markers, never live stream CoT, and (b) treat a failed or empty pull as "no information",
      * never as "everything was deleted".
      */
+    /** One factory for every poll; only the parser is per pull. Used on [io] alone. */
+    private val xmlFactory: XmlPullParserFactory by lazy {
+        XmlPullParserFactory.newInstance().apply { isNamespaceAware = false }
+    }
+
     private fun pullFeedNow(c: TakMissionClient, name: String) {
         val xml = c.getFeedCot(name) ?: return
         try {
-            val factory = XmlPullParserFactory.newInstance()
-            factory.isNamespaceAware = false
-            val parser = factory.newPullParser()
+            val parser = xmlFactory.newPullParser()
             parser.setInput(StringReader(xml))
-            val sb = StringBuilder()
-            var depth = 0
             var event = parser.eventType
             // Split the <events> wrapper into individual <event>…</event> strings.
             val events = ArrayList<String>()
@@ -292,8 +284,8 @@ object TakMissionManager {
             while (event != XmlPullParser.END_DOCUMENT) {
                 when (event) {
                     XmlPullParser.START_TAG -> {
-                        if (parser.name == "event") { current = StringBuilder(); depth = 1; appendStart(current!!, parser) }
-                        else if (current != null) { depth++; appendStart(current, parser) }
+                        if (parser.name == "event") { current = StringBuilder(); appendStart(current!!, parser) }
+                        else if (current != null) { appendStart(current, parser) }
                     }
                     XmlPullParser.TEXT -> if (current != null) current.append(escape(parser.text))
                     XmlPullParser.END_TAG -> {

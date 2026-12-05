@@ -2,10 +2,6 @@ package com.dji.sdk.sample.tak
 
 import com.taklite.util.AppLog
 import dji.sdk.keyvalue.key.FlightControllerKey
-import dji.sdk.keyvalue.key.KeyTools
-import dji.v5.common.callback.CommonCallbacks
-import dji.v5.common.error.IDJIError
-import dji.v5.manager.KeyManager
 
 /**
  * "Is the aircraft flying?" — asked of the AIRCRAFT, at the moment it matters.
@@ -87,8 +83,8 @@ object AircraftFlightCheck {
 
     private object LiveSdk : Sdk {
         override fun isLinked() = DjiSdkBridge.isProductConnected
-        override fun readIsFlying(then: (Boolean?) -> Unit) = read(FlightControllerKey.KeyIsFlying, then)
-        override fun readConnection(then: (Boolean?) -> Unit) = read(FlightControllerKey.KeyConnection, then)
+        override fun readIsFlying(then: (Boolean?) -> Unit) = FreshRead.bool(TAG, FlightControllerKey.KeyIsFlying, then)
+        override fun readConnection(then: (Boolean?) -> Unit) = FreshRead.bool(TAG, FlightControllerKey.KeyConnection, then)
     }
 
     // ---- Seams. Production values here; tests replace both. ----
@@ -141,25 +137,4 @@ object AircraftFlightCheck {
 
     /** Not linked: grounded — unless the last thing the aircraft said was that it was flying. */
     private fun unlinked(): Boolean? = if (lastKnownFlying == true) null else false
-
-    private fun read(
-        key: dji.sdk.keyvalue.key.DJIKeyInfo<Boolean>,
-        then: (Boolean?) -> Unit,
-    ) {
-        runCatching {
-            KeyManager.getInstance().getValue(
-                KeyTools.createKey(key),
-                object : CommonCallbacks.CompletionCallbackWithParam<Boolean> {
-                    override fun onSuccess(value: Boolean?) = then(value)
-                    override fun onFailure(error: IDJIError) {
-                        AppLog.w(TAG, "read failed: ${error.description()}")
-                        then(null)
-                    }
-                },
-            )
-        }.onFailure {
-            AppLog.w(TAG, "read threw: ${it.message}")
-            then(null)
-        }
-    }
 }

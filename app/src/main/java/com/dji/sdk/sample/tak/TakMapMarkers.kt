@@ -112,9 +112,8 @@ object TakMapMarkers {
         if (type == null) return false
         if (type.startsWith("b-m-p-s-p-")) return false          // SPI, never a placed marker
         if (type.startsWith("b-m-p-")) return true
-        val parts = type.split("-")
-        if (parts.size != 3 || parts[0] != "a" || parts[2] != "G") return false
-        return parts[1] in setOf("f", "h", "n", "u")
+        // A bare `a-{f,h,n,u}-G` is exactly the set milMarkerRes draws a frame for.
+        return milMarkerRes(type) != null
     }
 
     /**
@@ -499,10 +498,7 @@ object TakMapMarkers {
         // forgetUser, not remove: this listener is the thing doing the removing, and a
         // notification would come straight back through onTakUserRemoved.
         TakManager.getInstance().forgetUser(uid)
-        main.post {
-            if (shown.remove(uid) != null) rebuild()
-            iconKeys.remove(uid)
-        }
+        remove(uid)
     }
 
     /**
@@ -668,7 +664,13 @@ object TakMapMarkers {
 
     private val density get() = (appContext?.resources?.displayMetrics?.density ?: 2.5f)
 
+    /** The CoT type's dash-separated fields, split ONCE per call site. iconKeyFor runs for every
+     *  shown contact on every 500 ms tick, and each of the three classifiers used to split the
+     *  same string again. */
+    private fun typeParts(type: String?): List<String> = type?.split("-").orEmpty()
+
     private fun iconKeyFor(user: TakUser): String {
+        val parts = typeParts(user.type)
         // Air tracks key on course alone. The symbol carries no callsign, team colour or stale
         // treatment, so every aircraft at the same course bucket IS the same bitmap — one cache
         // entry per bucket rather than one per aircraft. That matters here: near busy airspace
@@ -676,15 +678,15 @@ object TakMapMarkers {
         // unbounded growth this file's retention work exists to stop.
         // A UAS is NOT keyed here: it draws a 2525 frame with its callsign under it, so it
         // takes the ordinary key below like every other framed contact.
-        if (isAirTrack(user.type) && !user.isUas) {
+        if (isAirTrack(parts) && !user.isUas) {
             return if (user.hasCourse()) "air|${courseBucket(user.course)}" else "air|nocourse"
         }
         val team = (user.team ?: "Cyan").lowercase()
         val stale = if (user.isStale) "S" else "A"
         val drone = if (user.isDrone) "D" else "U"
         // A live client never takes a 2525 frame, whatever its type says — see iconFor.
-        val mil = if (user.isLiveClient) 0 else milMarkerRes(user.type) ?: 0
-        val uas = if (user.isUas) milAirMarkerRes(user.type) ?: 0 else 0
+        val mil = if (user.isLiveClient) 0 else milMarkerRes(parts) ?: 0
+        val uas = if (user.isUas) milAirMarkerRes(parts) ?: 0 else 0
         return "$team|$stale|$drone|$mil|$uas|${user.callsign}"
     }
 
@@ -696,10 +698,10 @@ object TakMapMarkers {
      * a contact drawn as an aircraft on the map is the same set the overlay calls air traffic. If
      * one of these changes, change both.
      */
-    fun isAirTrack(type: String?): Boolean {
-        val parts = type?.split("-").orEmpty()
-        return parts.size >= 3 && parts[0] == "a" && parts[2] == "A"
-    }
+    fun isAirTrack(type: String?): Boolean = isAirTrack(typeParts(type))
+
+    private fun isAirTrack(parts: List<String>): Boolean =
+        parts.size >= 3 && parts[0] == "a" && parts[2] == "A"
 
     /**
      * Course rounded to [COURSE_BUCKET_DEG], which is what the icon cache keys on.
@@ -722,9 +724,9 @@ object TakMapMarkers {
      * [teamColor] into the AR view is how a map and an overlay end up disagreeing about what
      * a contact is.
      */
-    fun milMarkerRes(type: String?): Int? {
-        if (type == null) return null
-        val parts = type.split("-")
+    fun milMarkerRes(type: String?): Int? = if (type == null) null else milMarkerRes(typeParts(type))
+
+    private fun milMarkerRes(parts: List<String>): Int? {
         if (parts.size < 3 || parts[0] != "a" || parts[2] != "G") return null
         // EXACTLY three segments. A placed affiliation marker is bare `a-{f,h,n,u}-G` — that's
         // what this app drops and what ATAK's generic markers use. Anything with a further
@@ -758,8 +760,9 @@ object TakMapMarkers {
      * shape, and what TAK Aware and CloudTAK draw. Null for a type with no affiliation letter
      * this application knows; the caller then falls back to the silhouette.
      */
-    fun milAirMarkerRes(type: String?): Int? {
-        val parts = type?.split("-").orEmpty()
+    fun milAirMarkerRes(type: String?): Int? = milAirMarkerRes(typeParts(type))
+
+    private fun milAirMarkerRes(parts: List<String>): Int? {
         if (parts.size < 3 || parts[0] != "a" || parts[2] != "A") return null
         return when (parts[1]) {
             "f" -> R.drawable.marker_air_friendly

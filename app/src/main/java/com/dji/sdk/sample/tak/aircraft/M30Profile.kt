@@ -66,6 +66,7 @@ object M30Profile {
         batteryCount = 2,                              // MEASURED: both read, plus the combined view
         hasVisionAssist = false,                       // MEASURED: the aircraft refuses it
         maxF35Mm = 5000.0,                             // MEASURED: ratio x 24 mm, 4800 mm at 200X
+        calibrations = Calibration.ALL,                // SDK 5.18 capability file M30Series
     )
 
     /** The M30 has no thermal lens. The thermal fallback is kept equal to the M30T's so the

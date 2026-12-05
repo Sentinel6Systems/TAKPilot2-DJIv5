@@ -19,9 +19,14 @@ import kotlin.math.floor
  * now decodes the WHOLE tile into memory ([grid]) on its first call and every later call is a
  * pure array read. Worst case (a full DTED2 tile, 2 bytes/post) is ~26 MB resident, and a
  * flight normally touches 1-4 tiles — affordable on the controllers this app targets (the
- * least free RAM measured on one is ~1800 MB). If the decode itself fails (file
- * missing/corrupt mid-flight), lookups fall back to the old per-point file read rather than
- * going permanently null.
+ * least free RAM measured on one is ~1800 MB).
+ *
+ * ⚠ A FAILED DECODE IS REMEMBERED, AND THE TILE THEN ANSWERS NULL. Before, a
+ * failed decode left [grid] null, so EVERY later lookup in the cell tried again: a new ~26 MB
+ * ShortArray for DTED2, a full re-read of the file and a WARN line, at the look-point walk's
+ * few hundred reads per solve. A per-point file read was the fallback after that, which is
+ * the per-lookup file cost again. A tile that cannot be decoded is not usable, so it now says so once.
+ * [DtedIndex.invalidate] makes new tile objects, so a re-import of the cell tries again.
  */
 class DtedTile private constructor(
     private val file: File,
@@ -59,6 +64,16 @@ class DtedTile private constructor(
      *  the first [elevationAt] call; see [ensureDecoded]. */
     @Volatile private var grid: ShortArray? = null
 
+    /** True after a decode failed. Set one time; see the class note. */
+    @Volatile private var decodeFailed = false
+
+    /**
+     * False when this tile cannot give heights: its decode failed. [DtedIndex.covers] uses it,
+     * so the look-point walk does not walk through a whole broken cell as if it were a small
+     * void. Before the first [elevationAt] call the decode was not tried and this is true.
+     */
+    val usable: Boolean get() = !decodeFailed
+
     /** Bilinear-interpolated elevation (meters, DTED's native vertical datum) at (lat, lon),
      *  or null if outside this tile or a surrounding post is void/unreadable. */
     fun elevationAt(lat: Double, lon: Double): Double? {
@@ -72,29 +87,16 @@ class DtedTile private constructor(
         val tc = (fc - c0).coerceIn(0.0, 1.0)
         val tr = (fr - r0).coerceIn(0.0, 1.0)
 
-        val g = ensureDecoded()
-        val e00: Double?; val e10: Double?; val e01: Double?; val e11: Double?
-        if (g != null) {
-            e00 = postFromGrid(g, c0, r0); e10 = postFromGrid(g, c1, r0)
-            e01 = postFromGrid(g, c0, r1); e11 = postFromGrid(g, c1, r1)
-        } else {
-            // Decode failed (file missing/corrupt mid-flight) — fall back to the direct-seek
-            // read rather than going permanently null for this tile.
-            return try {
-                RandomAccessFile(file, "r").use { raf ->
-                    val f00 = postAt(raf, c0, r0) ?: return null
-                    val f10 = postAt(raf, c1, r0) ?: return null
-                    val f01 = postAt(raf, c0, r1) ?: return null
-                    val f11 = postAt(raf, c1, r1) ?: return null
-                    val eLow = f00 + (f10 - f00) * tc
-                    val eHigh = f01 + (f11 - f01) * tc
-                    eLow + (eHigh - eLow) * tr
-                }
-            } catch (t: Throwable) {
-                null
-            }
+        // Null: the decode failed (remembered, see the class note). No re-read here.
+        val g = ensureDecoded() ?: return null
+        // Raw posts compared as ints, so the hot path boxes nothing.
+        val i00 = g[c0 * nLat + r0].toInt(); val i10 = g[c1 * nLat + r0].toInt()
+        val i01 = g[c0 * nLat + r1].toInt(); val i11 = g[c1 * nLat + r1].toInt()
+        if (i00 == VOID_VALUE || i10 == VOID_VALUE || i01 == VOID_VALUE || i11 == VOID_VALUE) {
+            return null
         }
-        if (e00 == null || e10 == null || e01 == null || e11 == null) return null
+        val e00 = i00.toDouble(); val e10 = i10.toDouble()
+        val e01 = i01.toDouble(); val e11 = i11.toDouble()
         val eLow = e00 + (e10 - e00) * tc
         val eHigh = e01 + (e11 - e01) * tc
         return eLow + (eHigh - eLow) * tr
@@ -105,8 +107,10 @@ class DtedTile private constructor(
      *  (one open, one forward read per column record) rather than the per-lookup seeks. */
     private fun ensureDecoded(): ShortArray? {
         grid?.let { return it }
+        if (decodeFailed) return null
         synchronized(this) {
             grid?.let { return it }
+            if (decodeFailed) return null
             val decoded = runCatching {
                 val recLen = recordLength.toInt()
                 val buf = ByteArray(recLen)
@@ -116,36 +120,26 @@ class DtedTile private constructor(
                         for (col in 0 until nLon) {
                             raf.readFully(buf, 0, recLen)
                             for (row in 0 until nLat) {
-                                val b0 = buf[8 + 2 * row].toInt() and 0xFF
-                                val b1 = buf[9 + 2 * row].toInt() and 0xFF
-                                val magnitude = ((b0 and 0x7F) shl 8) or b1
-                                val value = if (b0 and 0x80 != 0) -magnitude else magnitude
-                                g[col * nLat + row] = value.toShort()
+                                g[col * nLat + row] = decodePost(
+                                    buf[8 + 2 * row].toInt() and 0xFF,
+                                    buf[9 + 2 * row].toInt() and 0xFF,
+                                ).toShort()
                             }
                         }
                     }
                 }
-            }.onFailure { AppLog.w(TAG, "DTED tile decode failed, falling back to file reads: ${it.message}") }
-                .getOrNull()
-            grid = decoded
+            }.onFailure {
+                AppLog.w(TAG, "DTED tile ${file.name} decode failed, tile not used until re-import: ${it.message}")
+            }.getOrNull()
+            if (decoded == null) decodeFailed = true else grid = decoded
             return decoded
         }
     }
 
-    private fun postFromGrid(g: ShortArray, col: Int, row: Int): Double? {
-        val value = g[col * nLat + row].toInt()
-        return if (value == VOID_VALUE) null else value.toDouble()
-    }
-
-    private fun postAt(raf: RandomAccessFile, col: Int, row: Int): Double? {
-        val offset = dataStartOffset + col * recordLength + 8 + 2 * row
-        raf.seek(offset)
-        val b0 = raf.read()
-        val b1 = raf.read()
-        if (b0 < 0 || b1 < 0) return null
+    /** One DTED post from its two bytes: sign-magnitude, high bit = negative. */
+    private fun decodePost(b0: Int, b1: Int): Int {
         val magnitude = ((b0 and 0x7F) shl 8) or b1
-        val value = if (b0 and 0x80 != 0) -magnitude else magnitude
-        return if (value == VOID_VALUE) null else value.toDouble()
+        return if (b0 and 0x80 != 0) -magnitude else magnitude
     }
 
     companion object {
@@ -155,6 +149,15 @@ class DtedTile private constructor(
         private const val ACC_LEN = 2700L
         private const val DATA_START = UHL_LEN + DSI_LEN + ACC_LEN
         private const val VOID_VALUE = -32767
+
+        /** Files already reported as too short, so each is logged once. */
+        private val loggedShort: MutableSet<String> =
+            java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap())
+
+        /** The length in bytes a tile with this grid must have: headers plus nLon column
+         *  records of (12 + 2 x nLat) bytes. Long math: a big grid passes Int range. */
+        internal fun requiredLength(nLon: Int, nLat: Int): Long =
+            DATA_START + nLon.toLong() * (12L + 2L * nLat)
 
         /** Parses just the 80-byte UHL header. Returns null if the file isn't a recognizable
          *  DTED tile (wrong magic, unparseable fields, etc.) — never throws. */
@@ -179,6 +182,24 @@ class DtedTile private constructor(
                     val lonIntervalDeg = (lonIntervalRaw / 10.0) / 3600.0
                     val latIntervalDeg = (latIntervalRaw / 10.0) / 3600.0
                     if (lonIntervalDeg <= 0 || latIntervalDeg <= 0) return null
+
+                    // ⚠ A TRUNCATED TILE WAS INDEXED. Only these 80 header bytes
+                    // were read, so a file cut short (a copy that died, a ".part" leftover, a
+                    // tile clipped by the importer's size cap) looked whole here and failed
+                    // later, at decode, in flight. The header says how long the file must be:
+                    // the data starts at DATA_START, and each of the nLon column records is
+                    // 12 bytes plus 2 per latitude post. Shorter than that is not a tile.
+                    val needed = requiredLength(nLon, nLat)
+                    val actual = raf.length()
+                    if (actual < needed) {
+                        // Once per file and length: the index is rebuilt after every import
+                        // and delete, and the same short file must not fill the log.
+                        if (loggedShort.add("${file.absolutePath}:$actual")) {
+                            AppLog.w(TAG, "skipping DTED tile ${file.name}: $actual bytes, " +
+                                "the header needs $needed (file is cut short)")
+                        }
+                        return null
+                    }
 
                     DtedTile(file, originLon, originLat, lonIntervalDeg, latIntervalDeg, nLon, nLat, DATA_START)
                 }

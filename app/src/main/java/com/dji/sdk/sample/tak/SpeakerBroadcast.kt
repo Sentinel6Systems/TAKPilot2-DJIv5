@@ -118,9 +118,40 @@ object SpeakerBroadcast {
     @Volatile
     var onChanged: (() -> Unit)? = null
 
+    /**
+     * The reason a run reports when the pilot stopped it, or the screen reset it.
+     *
+     * ⚠ A STOPPED RUN STILL REPORTS — see [SpeakerRunGate]. A caller compares `why` with this and
+     * shows no notice for it: the pilot asked for the stop, so it is not a refusal.
+     */
+    const val STOPPED = "Stopped"
+
+    /** How long [stop] waits for the aircraft to answer stopPlay before it finishes anyway. */
+    private const val STOP_ANSWER_MS = 5_000L
+
     private val ui = Handler(Looper.getMainLooper())
+
+    /** The upload latch of the current pass. Each pass makes its own; [stop] closes it. */
+    @Volatile
     private var done = AtomicBoolean(true)
     private var uploadStartedAtMs = 0L
+
+    /** The run token and the run's one result. Every async step below checks the token. */
+    private val gate = SpeakerRunGate()
+
+    // ⚠ THE PASS'S POSTED RUNNABLES ARE KEPT SO THAT [stop] CAN REMOVE THEM. The token alone
+    // would make them harmless, but a readiness poll that is still posted is the exact defect
+    // this replaced, and removing it costs nothing.
+    @Volatile private var settleRun: Runnable? = null
+    @Volatile private var uploadTimeoutRun: Runnable? = null
+    @Volatile private var readyPoll: Runnable? = null
+
+    /** True, with a log line, when [token] belongs to a pass that a stop or a newer pass ended. */
+    private fun stale(token: Int, step: String): Boolean {
+        if (gate.isCurrent(token)) return false
+        AppLog.v(TAG, "$step: the run was stopped — ignored")
+        return true
+    }
 
     /**
      * True while a broadcast is in progress, INCLUDING the silence between repeats.
@@ -189,7 +220,8 @@ object SpeakerBroadcast {
      * Uploads the message in [slot] and plays it.
      *
      * @param onResult false with a reason the pilot can read. Every refusal path ends here; none
-     * of them may end in silence.
+     * of them may end in silence. It fires EXACTLY ONE TIME per call, a stop included: a run that
+     * is stopped or reset before it plays reports `false` with [STOPPED].
      */
     fun play(
         context: Context,
@@ -209,7 +241,9 @@ object SpeakerBroadcast {
         if (repeat) {
             AppLog.i(TAG, "repeat run: $REPEAT_TIMES plays, ${REPEAT_GAP_MS / 1000}s apart")
         }
-        sendOnce(context, slot, onResult)
+        // Only now, with every refusal above behind it: a refused press must not replace the
+        // result of a run that is going out, or a stop could never report that run.
+        sendOnce(context, slot, gate.open(onResult))
     }
 
     /** One pass of the sequence. A repeat re-enters here. */
@@ -217,10 +251,15 @@ object SpeakerBroadcast {
         val message = SpeakerMessages.saved(context, slot)
         if (message == null) { onResult(false, "No message in that slot"); return }
 
+        // A new token for every pass. A stray answer from the pass before — a repeat's first
+        // play, or a run that was reset — can then never act on this one.
+        val token = gate.next()
+        dropPassTimers()
         activeSlot = slot
         progressPct = 0
         failure = null
-        done = AtomicBoolean(false)
+        val latch = AtomicBoolean(false)
+        done = latch
         set(Phase.PREPARING)
         AppLog.i(TAG, "message '${message.label}' (slot $slot, ${message.bytes}B, " +
             "${message.durationMs}ms): preparing, play $playNumber of $totalPlays")
@@ -231,26 +270,31 @@ object SpeakerBroadcast {
         // TRANSMISSION_HAS_STARTED for the life of the connection. Cancelling something that
         // was never started is free; not cancelling is a dead speaker.
         MegaphoneManager.getInstance().cancelPushingFileToMegaphone(
-            object : CommonCallbacks.CompletionCallback {
-                override fun onSuccess() = stopThenSend(message, onResult)
-                override fun onFailure(error: IDJIError) = stopThenSend(message, onResult)
-            })
+            eitherIfCurrent(token, "cancel push") { stopThenSend(message, token, latch, onResult) })
     }
+
+    // ⚠ EVERY STEP OF THE PREP CHAIN CHECKS THE TOKEN. A stop during PREPARING used to let the
+    // chain run on into send(), which set UPLOADING after the stop had set IDLE — so `live` stayed
+    // true, the upload went out after the stop, and every later press was refused.
 
     private fun stopThenSend(
         message: SpeakerMessages.Message,
+        token: Int,
+        latch: AtomicBoolean,
         onResult: (Boolean, String?) -> Unit,
     ) {
         // Step 2, also ignored: clears MEGAPHONE_HAS_STARTED, and doubles as the stop when the
         // pilot switches from one message to another.
-        MegaphoneManager.getInstance().stopPlay(object : CommonCallbacks.CompletionCallback {
-            override fun onSuccess() = setModesThenSend(message, onResult)
-            override fun onFailure(error: IDJIError) = setModesThenSend(message, onResult)
-        })
+        MegaphoneManager.getInstance().stopPlay(
+            eitherIfCurrent(token, "stop before send") {
+                setModesThenSend(message, token, latch, onResult)
+            })
     }
 
     private fun setModesThenSend(
         message: SpeakerMessages.Message,
+        token: Int,
+        latch: AtomicBoolean,
         onResult: (Boolean, String?) -> Unit,
     ) {
         // ⚠ STEP 3 IS LOAD-BEARING AFTER ANY PUSH-TO-TALK. SpeakerTalk deliberately leaves the
@@ -258,17 +302,23 @@ object SpeakerBroadcast {
         // still expecting a live stream.
         MegaphoneManager.getInstance().setWorkMode(WorkMode.VOICE,
             object : CommonCallbacks.CompletionCallback {
-                override fun onSuccess() = setPlayModeThenSend(message, onResult)
+                override fun onSuccess() {
+                    if (stale(token, "work mode")) return
+                    setPlayModeThenSend(message, token, latch, onResult)
+                }
                 override fun onFailure(error: IDJIError) {
+                    if (stale(token, "work mode")) return
                     // Not fatal alone — the payload may already be in VOICE. The push decides.
                     AppLog.v(TAG, "work mode refused (${error.description()}) — continuing")
-                    setPlayModeThenSend(message, onResult)
+                    setPlayModeThenSend(message, token, latch, onResult)
                 }
             })
     }
 
     private fun setPlayModeThenSend(
         message: SpeakerMessages.Message,
+        token: Int,
+        latch: AtomicBoolean,
         onResult: (Boolean, String?) -> Unit,
     ) {
         // ⚠ SINGLE IS FORCED ON EVERY MESSAGE, NEVER LOOP. A standardised message repeating
@@ -277,15 +327,26 @@ object SpeakerBroadcast {
         // nobody is holding anything, so nothing ends it.
         MegaphoneManager.getInstance().setPlayMode(PlayMode.SINGLE,
             object : CommonCallbacks.CompletionCallback {
-                override fun onSuccess() = send(message, onResult)
+                override fun onSuccess() {
+                    if (stale(token, "play mode")) return
+                    send(message, token, latch, onResult)
+                }
                 override fun onFailure(error: IDJIError) {
+                    if (stale(token, "play mode")) return
                     AppLog.v(TAG, "play mode refused (${error.description()}) — continuing")
-                    send(message, onResult)
+                    send(message, token, latch, onResult)
                 }
             })
     }
 
-    private fun send(message: SpeakerMessages.Message, onResult: (Boolean, String?) -> Unit) {
+    private fun send(
+        message: SpeakerMessages.Message,
+        token: Int,
+        latch: AtomicBoolean,
+        onResult: (Boolean, String?) -> Unit,
+    ) {
+        // The last check before the phase moves: after this, a stop has no IDLE to overwrite.
+        if (stale(token, "upload")) return
         progressPct = 0
         uploadStartedAtMs = SystemClock.elapsedRealtime()
         set(Phase.UPLOADING)
@@ -306,7 +367,8 @@ object SpeakerBroadcast {
         // against broadcasting a half-received message, and it is the aircraft's answer rather
         // than our inference.
         val settle = Runnable {
-            if (done.compareAndSet(false, true)) {
+            if (stale(token, "upload settle")) return@Runnable
+            if (latch.compareAndSet(false, true)) {
                 val ms = SystemClock.elapsedRealtime() - uploadStartedAtMs
                 // The transfer time is the elapsed time MINUS the settle we just waited out.
                 // Reporting the total as a rate understated it by a third on the first run.
@@ -314,11 +376,15 @@ object SpeakerBroadcast {
                 AppLog.i(TAG, "upload settled at $progressPct%: ${message.bytes}B in " +
                     "${transferMs}ms (${message.bytes * 1000 / transferMs} B/s), ${ms}ms " +
                     "including the settle — asking the aircraft when it is ready")
-                waitUntilReady(message, onResult, SystemClock.elapsedRealtime() + READY_TIMEOUT_MS)
+                waitUntilReady(message, token, onResult,
+                    SystemClock.elapsedRealtime() + READY_TIMEOUT_MS)
             }
         }
+        settleRun = settle
 
         fun bump() {
+            // A late chunk ack after a stop must not re-post the settle.
+            if (!gate.isCurrent(token)) return
             ui.removeCallbacks(settle)
             ui.postDelayed(settle, PROGRESS_SETTLE_MS)
         }
@@ -327,6 +393,7 @@ object SpeakerBroadcast {
             FileInfo(UploadType.VOICE_FILE, message.file, null),
             object : CommonCallbacks.CompletionCallbackWithProgress<Int> {
                 override fun onProgressUpdate(progress: Int?) {
+                    if (!gate.isCurrent(token)) return
                     progressPct = (progress ?: 0).coerceIn(0, 100)
                     ui.post { onChanged?.invoke() }
                     bump()
@@ -340,20 +407,26 @@ object SpeakerBroadcast {
                 }
 
                 override fun onFailure(error: IDJIError) {
-                    if (!done.compareAndSet(false, true)) return
+                    // The cancel that a stop sends ends the push with a failure. That is the
+                    // stop working, not a refusal, and the stop reports the run itself.
+                    if (stale(token, "upload failure")) return
+                    if (!latch.compareAndSet(false, true)) return
                     ui.removeCallbacks(settle)
                     fail(describe(error), onResult)
                 }
             })
 
         bump()
-        ui.postDelayed({
-            if (done.compareAndSet(false, true)) {
+        val timeout = Runnable {
+            if (stale(token, "upload timeout")) return@Runnable
+            if (latch.compareAndSet(false, true)) {
                 AppLog.w(TAG, "upload timed out at $progressPct%")
                 abort()
                 fail("The aircraft did not take the message", onResult)
             }
-        }, UPLOAD_TIMEOUT_MS)
+        }
+        uploadTimeoutRun = timeout
+        ui.postDelayed(timeout, UPLOAD_TIMEOUT_MS)
     }
 
     /**
@@ -362,12 +435,20 @@ object SpeakerBroadcast {
      * ⚠ THE AIRCRAFT IS THE AUTHORITY ON WHETHER IT HAS THE FILE. IN_TRANSMISSION means it is
      * still taking bytes, and playing then would broadcast a fragment. This asks rather than
      * assumes.
+     *
+     * ⚠ THIS POLL IS WHERE A STOPPED MESSAGE USED TO PLAY ANYWAY. It re-posted itself and its
+     * status answer called `startPlay`, and a stop removed neither — so when the aircraft left
+     * IN_TRANSMISSION, up to [READY_TIMEOUT_MS] after the pilot pressed Stop, the message went
+     * out. The posted poll is now held in [readyPoll] so that a stop removes it, and the token
+     * makes a status answer that is already in flight do nothing.
      */
     private fun waitUntilReady(
         message: SpeakerMessages.Message,
+        token: Int,
         onResult: (Boolean, String?) -> Unit,
         deadline: Long,
     ) {
+        if (stale(token, "readiness poll")) return
         MegaphoneManager.getInstance().getStatus(
             object : CommonCallbacks.CompletionCallbackWithParam<MegaphoneStatus> {
                 private fun retry() {
@@ -376,51 +457,65 @@ object SpeakerBroadcast {
                         fail("The speaker did not finish taking the message", onResult)
                         return
                     }
-                    ui.postDelayed({ waitUntilReady(message, onResult, deadline) }, STATUS_POLL_MS)
+                    val poll = Runnable { waitUntilReady(message, token, onResult, deadline) }
+                    readyPoll = poll
+                    ui.postDelayed(poll, STATUS_POLL_MS)
                 }
 
                 override fun onSuccess(status: MegaphoneStatus?) {
+                    if (stale(token, "readiness answer")) return
                     AppLog.v(TAG, "readiness: status=$status")
                     when (status) {
                         MegaphoneStatus.IN_TRANSMISSION,
                         MegaphoneStatus.TTS_IN_CONVERSION -> retry()
                         MegaphoneStatus.IN_EXCEPTION ->
                             fail("The speaker reports a fault", onResult)
-                        else -> startPlay(message, onResult)
+                        else -> startPlay(message, token, onResult)
                     }
                 }
 
-                override fun onFailure(error: IDJIError) = retry()
+                override fun onFailure(error: IDJIError) {
+                    if (stale(token, "readiness answer")) return
+                    retry()
+                }
             })
     }
 
     private fun startPlay(
         message: SpeakerMessages.Message,
+        token: Int,
         onResult: (Boolean, String?) -> Unit,
         retry: Boolean = true,
     ) {
+        // The last gate before the aircraft speaks. A stop that came after the readiness answer
+        // was sent but before it arrived ends here.
+        if (stale(token, "start play")) return
         set(Phase.STARTING)
         val fired = AtomicBoolean(false)
         MegaphoneManager.getInstance().startPlay(object : CommonCallbacks.CompletionCallback {
             override fun onSuccess() {
                 if (!fired.compareAndSet(false, true)) return
+                // A stop during STARTING sent its stopPlay after this startPlay, so the aircraft
+                // is already silenced. Do not claim PLAYING or start a watch for a dead run.
+                if (stale(token, "play started")) return
                 AppLog.i(TAG, "playing '${message.label}'")
                 set(Phase.PLAYING)
-                startPlayWatch(message)
+                startPlayWatch(message, token)
                 ui.post { onResult(true, null) }
             }
 
             override fun onFailure(error: IDJIError) {
                 if (!fired.compareAndSet(false, true)) return
+                if (stale(token, "play refused")) return
                 val why = describe(error)
                 // The speaker was still busy. One stop, one retry — not a loop.
                 if (retry && why.contains("MEGAPHONE_HAS_STARTED", ignoreCase = true)) {
                     AppLog.i(TAG, "the speaker was still busy — stopping and retrying once")
+                    // ⚠ The retry checks the token too: a pilot's Stop between this stopPlay and
+                    // its answer must not be followed by a fresh startPlay.
                     MegaphoneManager.getInstance().stopPlay(
-                        object : CommonCallbacks.CompletionCallback {
-                            override fun onSuccess() = startPlay(message, onResult, retry = false)
-                            override fun onFailure(e: IDJIError) =
-                                startPlay(message, onResult, retry = false)
+                        eitherIfCurrent(token, "play retry") {
+                            startPlay(message, token, onResult, retry = false)
                         })
                     return
                 }
@@ -429,42 +524,113 @@ object SpeakerBroadcast {
         })
     }
 
-    /** Stops whatever is going out, at any phase. */
+    /**
+     * Stops whatever is going out, at any phase.
+     *
+     * ⚠ THE TOKEN MOVES FIRST, BEFORE ANY SDK CALL. From that moment every continuation of the
+     * run — the prep chain, the upload callbacks, the settle, the readiness poll and its answer,
+     * the start and its retry, the play watch — sees an old token and does nothing.
+     */
     fun stop(onResult: (Boolean) -> Unit = {}) {
         val wasUploading = phase == Phase.UPLOADING || phase == Phase.PREPARING
         AppLog.i(TAG, "stopping (phase=$phase)")
+        val token = gate.next()
         done.set(true)
+        // Removed now, not in finishStop: a repeat or a poll that comes due during the stopPlay
+        // round trip must not start a new pass behind the pilot's Stop.
+        dropTimers()
+        val stopped = gate.takePending()
         if (wasUploading) abort()
-        MegaphoneManager.getInstance().stopPlay(object : CommonCallbacks.CompletionCallback {
-            override fun onSuccess() = finishStop(onResult)
-            override fun onFailure(error: IDJIError) = finishStop(onResult)
-        })
+        // ⚠ THE STOP ALWAYS FINISHES, AND ONCE. The stopped run's
+        // caller holds the message write claim until finishStop reports, so a stopPlay that never
+        // answers (link dropping, aircraft gone) would leave every message pill dead. The
+        // backstop finishes the stop after STOP_ANSWER_MS without the answer; the flag keeps a
+        // late answer, or a doubled one, from finishing it twice.
+        val finished = java.util.concurrent.atomic.AtomicBoolean(false)
+        val finish = { if (finished.compareAndSet(false, true)) finishStop(token, stopped, onResult) }
+        val backstop = Runnable {
+            AppLog.w(TAG, "stopPlay did not answer within ${STOP_ANSWER_MS}ms — finishing the stop")
+            finish()
+        }
+        ui.postDelayed(backstop, STOP_ANSWER_MS)
+        MegaphoneManager.getInstance().stopPlay(either { ui.removeCallbacks(backstop); finish() })
     }
 
-    private fun finishStop(onResult: (Boolean) -> Unit) {
+    private fun finishStop(
+        token: Int,
+        stopped: ((Boolean, String?) -> Unit)?,
+        onResult: (Boolean) -> Unit,
+    ) {
+        // Only when nothing has started since this stop. After a reset a new run can be going
+        // out before this answer arrives, and clearing would wipe that run's state.
+        if (gate.isCurrent(token)) {
+            clearRun()
+            activeSlot = null
+            progressPct = 0
+            set(Phase.IDLE)
+        }
+        // ⚠ THE STOPPED RUN REPORTS, after IDLE is set. Its caller holds a write claim until
+        // this arrives, and a press made after the release must find the speaker idle. A run that
+        // had already reported (it was playing, or between repeats) ignores this: one-shot.
+        ui.post {
+            stopped?.invoke(false, STOPPED)
+            onResult(true)
+        }
+    }
+
+    /** Removes every runnable that a run can have posted. */
+    private fun dropTimers() {
+        dropPassTimers()
         ui.removeCallbacks(playWatch)
         // ⚠ THE PENDING REPEAT DIES WITH THE STOP. Without this, stopping a run would silence
         // the message that is playing and then let the aircraft speak again thirty seconds later
         // — the exact opposite of what the pilot just asked for.
         ui.removeCallbacks(repeatRun)
         ui.removeCallbacks(gapTick)
+    }
+
+    /** Removes the settle, the upload backstop and the readiness poll of the current pass. */
+    private fun dropPassTimers() {
+        settleRun?.let { ui.removeCallbacks(it) }
+        uploadTimeoutRun?.let { ui.removeCallbacks(it) }
+        readyPoll?.let { ui.removeCallbacks(it) }
+        settleRun = null
+        uploadTimeoutRun = null
+        readyPoll = null
+    }
+
+    /** Drops the run's timers and the repeat bookkeeping — the part [finishStop] and [reset]
+     *  share. */
+    private fun clearRun() {
+        dropTimers()
         playsLeft = 0
         repeatSlot = null
         repeatContext = null
         nextPlayAtMs = 0
+    }
+
+    /** The run is over with nothing left to play: back to IDLE. */
+    private fun endRun() {
         activeSlot = null
-        progressPct = 0
+        playsLeft = 0
         set(Phase.IDLE)
-        ui.post { onResult(true) }
+    }
+
+    /** A callback that moves on to [next] whatever the aircraft answers — for the steps whose
+     *  result is ignored on purpose (each call site says why). */
+    private fun either(next: () -> Unit) = object : CommonCallbacks.CompletionCallback {
+        override fun onSuccess() = next()
+        override fun onFailure(error: IDJIError) = next()
+    }
+
+    /** [either], but only while [token] is current — for the steps of a run, which a stop ends. */
+    private fun eitherIfCurrent(token: Int, step: String, next: () -> Unit) = either {
+        if (!stale(token, step)) next()
     }
 
     /** Cancels an in-flight push so the channel cannot stay stuck open. */
     private fun abort() {
-        MegaphoneManager.getInstance().cancelPushingFileToMegaphone(
-            object : CommonCallbacks.CompletionCallback {
-                override fun onSuccess() {}
-                override fun onFailure(error: IDJIError) {}
-            })
+        MegaphoneManager.getInstance().cancelPushingFileToMegaphone(either {})
     }
 
     /**
@@ -474,15 +640,17 @@ object SpeakerBroadcast {
      * indicator is gone, so the broadcast must not outlive it.
      */
     fun reset() {
-        ui.removeCallbacks(playWatch)
-        ui.removeCallbacks(repeatRun)
-        ui.removeCallbacks(gapTick)
-        playsLeft = 0
-        repeatSlot = null
-        repeatContext = null
-        nextPlayAtMs = 0
+        clearRun()
         onChanged = null
-        if (live) stop()
+        if (live) {
+            stop()
+        } else {
+            // Nothing is going out, but the token still moves, so that a late answer from a
+            // failed pass cannot act after the reset. The take is a no-op for a run that has
+            // already reported (one-shot); it is here so that no path can leave a result unsent.
+            gate.next()
+            gate.takePending()?.let { r -> ui.post { r(false, STOPPED) } }
+        }
         done.set(true)
         activeSlot = null
         progressPct = 0
@@ -520,10 +688,16 @@ object SpeakerBroadcast {
 
     private var playWatchDeadline = 0L
 
+    /** The pass the play watch belongs to. A status answer from an older pass is ignored. */
+    @Volatile
+    private var playWatchToken = 0
+
     private val playWatch = Runnable { pollPlaying() }
 
     private fun pollPlaying() {
         if (phase != Phase.PLAYING) return
+        val token = playWatchToken
+        if (stale(token, "play watch")) return
         if (SystemClock.elapsedRealtime() >= playWatchDeadline) {
             AppLog.i(TAG, "the message must have finished — releasing on the backstop")
             onPlayFinished()
@@ -532,7 +706,9 @@ object SpeakerBroadcast {
         MegaphoneManager.getInstance().getStatus(
             object : CommonCallbacks.CompletionCallbackWithParam<MegaphoneStatus> {
                 override fun onSuccess(status: MegaphoneStatus?) {
-                    if (phase != Phase.PLAYING) return
+                    // ⚠ The phase check alone is not enough: after a stop and a new run, the
+                    // phase is PLAYING again, and this old answer would end the NEW play.
+                    if (phase != Phase.PLAYING || stale(token, "play watch answer")) return
                     if (status != null && status != MegaphoneStatus.PLAYING) {
                         AppLog.i(TAG, "the message finished (status=$status)")
                         onPlayFinished()
@@ -542,6 +718,7 @@ object SpeakerBroadcast {
                 }
 
                 override fun onFailure(error: IDJIError) {
+                    if (stale(token, "play watch answer")) return
                     ui.postDelayed(playWatch, PLAY_POLL_MS)
                 }
             })
@@ -561,9 +738,7 @@ object SpeakerBroadcast {
         val context = repeatContext
         if (playsLeft <= 0 || slot == null || context == null) {
             AppLog.i(TAG, "broadcast run finished")
-            activeSlot = null
-            playsLeft = 0
-            set(Phase.IDLE)
+            endRun()
             return
         }
         AppLog.i(TAG, "$playsLeft play(s) left — next in ${REPEAT_GAP_MS / 1000}s")
@@ -583,9 +758,7 @@ object SpeakerBroadcast {
             // The pilot is speaking. A live human outranks a recording — drop the rest of the run
             // rather than talking over them.
             AppLog.i(TAG, "repeat abandoned: the microphone is open")
-            activeSlot = null
-            playsLeft = 0
-            set(Phase.IDLE)
+            endRun()
             return@Runnable
         }
         sendOnce(context, slot) { ok, why ->
@@ -593,8 +766,9 @@ object SpeakerBroadcast {
         }
     }
 
-    private fun startPlayWatch(message: SpeakerMessages.Message) {
+    private fun startPlayWatch(message: SpeakerMessages.Message, token: Int) {
         ui.removeCallbacks(playWatch)
+        playWatchToken = token
         // The message's own length plus slack for the aircraft to start and report.
         playWatchDeadline = SystemClock.elapsedRealtime() + message.durationMs + 5_000L
         ui.postDelayed(playWatch, PLAY_POLL_MS)

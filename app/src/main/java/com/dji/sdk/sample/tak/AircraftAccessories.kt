@@ -339,9 +339,13 @@ object AircraftAccessories {
     @Volatile
     var onChanged: (() -> Unit)? = null
 
+    /** Main-thread poster for the change and read-back callbacks: one for the object, not a
+     *  new Handler for every change the payload pushes. */
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+
     private fun notifyChanged() {
         val cb = onChanged ?: return
-        android.os.Handler(android.os.Looper.getMainLooper()).post { cb() }
+        mainHandler.post { cb() }
     }
 
     @Volatile
@@ -525,7 +529,7 @@ object AircraftAccessories {
             AppLog.v(TAG, "read-back: light port=$lightPort on=$lightOn bright=$lightBrightness " +
                 "blink=$lightBlink | speaker answered=$speakerAnswered vol=$speakerVolume " +
                 "mode=$speakerPlayMode status=$speakerStatus")
-            android.os.Handler(android.os.Looper.getMainLooper()).post { onDone?.invoke() }
+            mainHandler.post { onDone?.invoke() }
         }
     }
 

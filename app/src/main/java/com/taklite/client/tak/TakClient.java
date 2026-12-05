@@ -175,6 +175,12 @@ public class TakClient extends Thread {
         while (mRun) {
             try {
                 connect();
+                // Stopped while connect() ran: stopClient closed the old socket fields before
+                // connect() set new ones. Close this socket, and report no "connected".
+                if (!mRun) {
+                    closeConnection(false);
+                    break;
+                }
                 if (listener != null) listener.onConnected();
 
                 byte[] buf = new byte[8192];
@@ -272,15 +278,17 @@ public class TakClient extends Thread {
         }
 
         AppLog.d(TAG, "Connecting via TLS to " + serverAddress + ":" + port);
+        // try-with-resources: a wrong password makes load() throw, and the file stayed open.
+        // The reconnect loop then left one more open file every 5 s for as long as it ran.
         KeyStore trustStore = KeyStore.getInstance("PKCS12");
-        FileInputStream trustIs = new FileInputStream(trustStorePath);
-        trustStore.load(trustIs, trustStorePassword.toCharArray());
-        trustIs.close();
+        try (FileInputStream trustIs = new FileInputStream(trustStorePath)) {
+            trustStore.load(trustIs, trustStorePassword.toCharArray());
+        }
 
         KeyStore clientStore = KeyStore.getInstance("PKCS12");
-        FileInputStream clientIs = new FileInputStream(clientCertPath);
-        clientStore.load(clientIs, clientCertPassword.toCharArray());
-        clientIs.close();
+        try (FileInputStream clientIs = new FileInputStream(clientCertPath)) {
+            clientStore.load(clientIs, clientCertPassword.toCharArray());
+        }
 
         TrustManagerFactory tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
         tmf.init(trustStore);

@@ -82,6 +82,13 @@ object CameraSlantPoint {
      * Where the terrain data ends before the ground is found, the walk goes on over level
      * ground at the last height read. The earth's curve is not included: 8 m at 10 km.
      *
+     * ⚠ A VOID IS NOT THE END OF THE DATA. A tile answers null where one of the
+     * four posts around the point is void, and the walk took the FIRST null as the end of the
+     * data. A small void on the near slope of a hill then sent the line on over level ground
+     * at the last height, and the look-point and a dropped marker landed beyond the hill. Now
+     * a null where [covered] says a tile holds the point is stepped over (same steps), and the
+     * walk goes on to the real ground. Only a null with no tile there ends it, as before.
+     *
      * Known limitation: DTED heights are on a geoid (MSL) datum; see [GroundPoint].
      *
      * @param lat,lon     aircraft position (deg)
@@ -91,12 +98,16 @@ object CameraSlantPoint {
      * @param elevationAt optional terrain elevation lookup (meters) at a given (lat, lon);
      *                    null/omitted keeps the level-ground behavior.
      * @param aircraftMslMeters the aircraft's height on the terrain's datum, when known.
+     * @param covered     true when a terrain tile holds (lat, lon), so a null from
+     *                    [elevationAt] there is a void, not the end of the data. The default
+     *                    is [DtedIndex.covers], the index the flight [elevationAt] reads.
      */
     fun compute(
         lat: Double, lon: Double, aglMeters: Double,
         bearingDeg: Double, pitchDeg: Double,
         elevationAt: ((Double, Double) -> Double?)? = null,
         aircraftMslMeters: Double? = null,
+        covered: (Double, Double) -> Boolean = { la, lo -> DtedIndex.covers(la, lo) },
     ): GroundPoint {
         val flat = computeFlat(lat, lon, aglMeters, bearingDeg, pitchDeg)
         if (elevationAt == null) return flat
@@ -115,16 +126,33 @@ object CameraSlantPoint {
         }
 
         val drop = tan(depression * DEG)   // metres down for each metre out
+        // One ray for the whole walk: the origin's and the bearing's sines and cosines are
+        // taken once, and a step allocates nothing (about 290 steps per solve).
+        val ray = Ray(lat, lon, bearingDeg)
         var d = 0.0                        // the last distance where the line is above the ground
         var groundAtD = groundUnderAircraft
+        var realD = 0.0                    // the last distance that had a real height (groundAtD)
+        // ⚠ THE FALLBACK STARTS FROM THE LAST REAL HEIGHT, not from the end of a void. Level
+        // ground at [groundAtD] from [realD] is the answer this walk gave before voids were
+        // stepped over; a void that runs to the end of the data, or to the limit, must not make
+        // it worse. Without voids realD == d, so the numbers are unchanged.
+        fun levelFromLastReal(): GroundPoint {
+            val more = (aircraftElev - realD * drop - groundAtD) / drop
+            return ray.pointAt((realD + more).coerceIn(realD, MAX_RANGE_M))
+        }
         while (d < MAX_RANGE_M) {
             val next = minOf(d + (d * STEP_FRACTION).coerceIn(STEP_MIN_M, STEP_MAX_M), MAX_RANGE_M)
-            val at = project(lat, lon, bearingDeg, next)
-            val ground = elevationAt(at.lat, at.lon)
+            ray.moveTo(next)
+            val ground = elevationAt(ray.lat, ray.lon)
             if (ground == null) {
+                if (covered(ray.lat, ray.lon)) {
+                    // A void inside the data: no height here, but the data goes on. Step over
+                    // it; [groundAtD] keeps the last real height. See the note above.
+                    d = next
+                    continue
+                }
                 // The terrain data ends here. Level ground at the last height from here on.
-                val more = (aircraftElev - d * drop - groundAtD) / drop
-                return project(lat, lon, bearingDeg, (d + more).coerceIn(d, MAX_RANGE_M))
+                return levelFromLastReal()
             }
             if (aircraftElev - next * drop <= ground) {
                 // The ground is between d and next. Halve the step to find where.
@@ -133,18 +161,21 @@ object CameraSlantPoint {
                 var groundBelow: Double = ground
                 for (i in 0 until REFINE_STEPS) {
                     val mid = (above + below) / 2.0
-                    val m = project(lat, lon, bearingDeg, mid)
-                    val g = elevationAt(m.lat, m.lon) ?: break
+                    ray.moveTo(mid)
+                    val g = elevationAt(ray.lat, ray.lon) ?: break
                     if (aircraftElev - mid * drop <= g) { below = mid; groundBelow = g } else above = mid
                 }
-                return project(lat, lon, bearingDeg, below).copy(elevationMeters = groundBelow)
+                return ray.pointAt(below).copy(elevationMeters = groundBelow)
             }
             d = next
             groundAtD = ground
+            realD = next
         }
+        // Still inside a void at the limit: the same answer as the end of the data.
+        if (realD < d) return levelFromLastReal()
         // No ground inside the limit. Far and imprecise, not invalid: held at the limit, as
         // computeFlat holds it.
-        return project(lat, lon, bearingDeg, MAX_RANGE_M).copy(elevationMeters = groundAtD)
+        return ray.pointAt(MAX_RANGE_M).copy(elevationMeters = groundAtD)
     }
 
     private fun computeFlat(
@@ -169,7 +200,8 @@ object CameraSlantPoint {
                 // the crosshair readout, the SPI, and every TAK client's map. A far solution is
                 // imprecise, not invalid; the fallback is for geometry that has no solution at
                 // all. This also puts the function back in agreement with its own doc above and
-                // with cornerRange(), which already clamps.
+                // with cornerRange() (the unused footprint helper, since removed), which
+                // already clamped.
                 !d.isFinite() -> FALLBACK_RANGE_M
                 d > MAX_RANGE_M -> MAX_RANGE_M
                 d < 0.0 -> FALLBACK_RANGE_M
@@ -182,25 +214,51 @@ object CameraSlantPoint {
     }
 
     /** Move [distanceM] from (lat,lon) along [bearingDeg] (great-circle, deg result). */
-    private fun project(lat: Double, lon: Double, bearingDeg: Double, distanceM: Double): GroundPoint {
-        val angDist = distanceM / EARTH_RADIUS_M
-        val br = bearingDeg * DEG
-        val lat1 = lat * DEG
-        val lon1 = lon * DEG
+    private fun project(lat: Double, lon: Double, bearingDeg: Double, distanceM: Double): GroundPoint =
+        Ray(lat, lon, bearingDeg).pointAt(distanceM)
 
-        val lat2 = asin(
-            sin(lat1) * cos(angDist) + cos(lat1) * sin(angDist) * cos(br)
-        )
-        val lon2 = lon1 + atan2(
-            sin(br) * sin(angDist) * cos(lat1),
-            cos(angDist) - sin(lat1) * sin(lat2)
-        )
-        val outLon = ((lon2 / DEG + 540.0) % 360.0) - 180.0 // normalize to -180..180
-        return GroundPoint(lat2 / DEG, outLon, distanceM)
+    /**
+     * A great-circle ray from (lat, lon) along [bearingDeg]. The origin's and the bearing's
+     * sines and cosines are taken once; [moveTo] then fills [lat]/[lon] for any distance
+     * without allocating. The same expressions [project] always used, so the same numbers.
+     */
+    private class Ray(lat: Double, lon: Double, bearingDeg: Double) {
+        private val lon1 = lon * DEG
+        private val sinLat1 = sin(lat * DEG)
+        private val cosLat1 = cos(lat * DEG)
+        private val sinBr = sin(bearingDeg * DEG)
+        private val cosBr = cos(bearingDeg * DEG)
+
+        /** Where the last [moveTo] landed, degrees. */
+        var lat = 0.0
+            private set
+        var lon = 0.0
+            private set
+
+        fun moveTo(distanceM: Double) {
+            val angDist = distanceM / EARTH_RADIUS_M
+            val lat2 = asin(
+                sinLat1 * cos(angDist) + cosLat1 * sin(angDist) * cosBr
+            )
+            val lon2 = lon1 + atan2(
+                sinBr * sin(angDist) * cosLat1,
+                cos(angDist) - sinLat1 * sin(lat2)
+            )
+            lat = lat2 / DEG
+            lon = ((lon2 / DEG + 540.0) % 360.0) - 180.0 // normalize to -180..180
+        }
+
+        fun pointAt(distanceM: Double): GroundPoint {
+            moveTo(distanceM)
+            return GroundPoint(lat, lon, distanceM)
+        }
     }
 
     /** Normalize any heading/bearing to 0..360. */
     fun norm360(deg: Double): Double = ((deg % 360.0) + 360.0) % 360.0
+
+    /** Normalize any angle difference to -180..<180. */
+    fun norm180(deg: Double): Double = norm360(deg + 180.0) - 180.0
 
     /** Great-circle distance between two points (haversine), meters. */
     fun distanceMeters(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
@@ -226,47 +284,5 @@ object CameraSlantPoint {
         val y = sin(dLon) * cos(phi2)
         val x = cos(phi1) * sin(phi2) - sin(phi1) * cos(phi2) * cos(dLon)
         return norm360(atan2(y, x) / DEG)
-    }
-
-    /**
-     * Project the camera's rectangular field of view onto the ground — the footprint
-     * polygon that "fans out" and shrinks/grows with FOV (zoom).
-     *
-     * Each corner is a ray at (pitch ± vfov/2) elevation and (bearing ± hfov/2) azimuth.
-     * Rays that don't hit the ground (corner above horizon, e.g. shallow look angle) are
-     * clamped to [MAX_RANGE_M] so the polygon stays finite. Corner order is clockwise:
-     * near-left, near-right, far-right, far-left.
-     *
-     * @param hfovDeg horizontal field of view (deg)
-     * @param vfovDeg vertical field of view (deg)
-     * @return list of 4 ground corners (may be empty if geometry degenerate)
-     */
-    fun footprint(
-        lat: Double, lon: Double, aglMeters: Double,
-        bearingDeg: Double, pitchDeg: Double,
-        hfovDeg: Double, vfovDeg: Double,
-    ): List<GroundPoint> {
-        val halfH = hfovDeg / 2.0
-        val halfV = vfovDeg / 2.0
-        // pitch is negative looking down; "near" edge looks down less (pitch + halfV),
-        // "far" edge looks down more (pitch - halfV).
-        val corners = listOf(
-            cornerRange(aglMeters, pitchDeg + halfV) to (bearingDeg - halfH), // near-left
-            cornerRange(aglMeters, pitchDeg + halfV) to (bearingDeg + halfH), // near-right
-            cornerRange(aglMeters, pitchDeg - halfV) to (bearingDeg + halfH), // far-right
-            cornerRange(aglMeters, pitchDeg - halfV) to (bearingDeg - halfH), // far-left
-        )
-        return corners.map { (range, brg) -> project(lat, lon, norm360(brg), range) }
-    }
-
-    /** Horizontal ground range for one frustum corner ray, with sane fallbacks. */
-    private fun cornerRange(aglMeters: Double, cornerPitchDeg: Double): Double {
-        val depression = -cornerPitchDeg
-        // Same bound as computeFlat, same reason: past 90° there is no physical camera
-        // orientation this corresponds to, and tan()'s periodicity would otherwise hand back
-        // a plausible-looking finite range for a nonsensical angle.
-        if (aglMeters <= 0.0 || depression <= 1.0 || depression > 90.0) return FALLBACK_RANGE_M
-        val d = aglMeters / tan(depression * DEG)
-        return if (d.isFinite() && d in 0.0..MAX_RANGE_M) d else MAX_RANGE_M
     }
 }

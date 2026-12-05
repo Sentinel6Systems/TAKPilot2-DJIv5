@@ -5,7 +5,6 @@ import android.content.Context
 import com.dji.sdk.sample.BuildConfig
 import com.cySdkyc.clx.Helper
 import com.dji.sdk.sample.tak.EmergencyBroadcastPolicy
-import com.dji.sdk.sample.tak.FlightPathLogger
 import com.dji.sdk.sample.tak.TakBridgeHolder
 import com.dji.sdk.sample.tak.TakDropMarkers
 import com.dji.sdk.sample.tak.TakMissionManager
@@ -34,8 +33,23 @@ class TAKPilot2Application : Application() {
         // each failed silently: no flight record, every install shared the same default
         // quick-marker callsign and lost dropped pins on restart, and feed membership never
         // survived a restart.
-        FlightPathLogger.init(this)
-        FlightPathLogger.sweepOrphans()
+        // The flight log. Init starts its thread and completes a file that a
+        // crash left open.
+        com.taklite.flightlog.FlightLog.init(this)
+        // The upload of the flight logs to AirData. With an empty key the feature
+        // is not in this build and the call does nothing more. It subscribes to nothing: the
+        // two functions read values that the application has.
+        com.taklite.flightlog.FlightLogUploader.init(
+            this, BuildConfig.AIRDATA_APP_KEY, "TAKPilot2-DJIv5", BuildConfig.VERSION_NAME,
+            hasInternet = { com.dji.sdk.sample.tak.NetworkStatus.hasInternet(this) },
+            motorsOn = { TakBridgeHolder.motorsOn() },
+        )
+        // A bridge that was kept because the motors ran stops when its flight is over. The
+        // call comes on the flight log's thread, thus it goes to the main thread first.
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        com.taklite.flightlog.FlightLog.onSessionEnded = {
+            mainHandler.post { TakBridgeHolder.onFlightEnded() }
+        }
         TakDropMarkers.init(this)
         TakMissionManager.init(this)
         // Same shape as the three above — preload() says "call once at app start" in its
@@ -47,7 +61,7 @@ class TAKPilot2Application : Application() {
         // The stream path this process will publish under, once. This is also where the
         // per-process token is made when the random path is on — see StreamPath.
         com.dji.sdk.sample.tak.StreamPath.logSessionPath(this)
-        // What the application does when an Emergency Broadcast starts, renews or ends — the
+        // What the application does when a Broadcast Override starts, renews or ends — the
         // flight-record line. Here, not on a screen, so it runs whichever screen is open, or
         // none. See EmergencyBroadcastPolicy.
         EmergencyBroadcastPolicy.install(this)
@@ -63,7 +77,7 @@ class TAKPilot2Application : Application() {
         // the server is told "1.0" whatever the build says.
         //
         // ⚠ This is the SIXTH initialiser of exactly this shape in this file — AppLog,
-        // FlightPathLogger, TakDropMarkers, TakMissionManager and UasfmIndex are the others. A
+        // the flight log, TakDropMarkers, TakMissionManager and UasfmIndex are the others. A
         // singleton whose doc says "call once at app start" needs its call added HERE in the
         // same change, or it fails silently and is found months later.
         TakManager.getInstance().setClientIdentity(

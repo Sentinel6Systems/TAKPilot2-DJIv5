@@ -64,12 +64,25 @@ data class AircraftProfile(
     val thermalYawOffsetDeg: Double = 0.0,
     val thermalPitchOffsetDeg: Double = 0.0,
 
+    /** The camera's TRUE pitch divided by the pitch the gimbal reports. 1.0 = the reported
+     *  figure is used as it comes. See [com.dji.sdk.sample.tak.correctedPitch]. */
+    val gimbalPitchScale: Double = 1.0,
+
     /** How the visible picture is served. See [VisibleScheme]. */
     val visibleScheme: VisibleScheme,
 
     /** Flight batteries. Two: the HUD shows each one and the CoT carries DJI's combined
      *  view ([com.dji.sdk.sample.tak.BatteryPolicy]). */
     val batteryCount: Int = 1,
+
+    /** The largest height that the downward sensor (`KeyUltrasonicHeight`) reports, metres.
+     *  Above its range the sensor gives this value and no more, thus the flight log leaves
+     *  `sonar_altitude(m)` empty at or above it. Null = not measured on this aircraft: the
+     *  log then writes each value as it comes. */
+    val sonarCeilingM: Double? = null,
+
+    /** What the C2 button puts back to the centre. See [GimbalCentre]. */
+    val c2Centres: GimbalCentre = GimbalCentre.PAN,
 
     /** The longest 35mm-equivalent focal length the camera can report. A reported value over
      *  this is a wrong answer and is not used for the field of view. */
@@ -78,7 +91,40 @@ data class AircraftProfile(
     /** False removes the R3 corner swap (map / vision-assist view) and its "MAP" label: the
      *  aircraft has no vision-assist picture, so the corner is always the map. */
     val hasVisionAssist: Boolean = true,
+
+    /** The calibrations that the Pre-Flight Calibration group shows for this aircraft. A card
+     *  that is not in the set is GONE. Empty by default: a new profile shows none until DJI's
+     *  capability file for that aircraft is checked. */
+    val calibrations: Set<Calibration> = emptySet(),
 )
+
+/**
+ * The calibrations that Pre-Flight can start (design decision). DJI's
+ * capability files in MSDK 5.18 declare all four for the M30 series and the Matrice 4D series.
+ */
+enum class Calibration {
+    COMPASS,
+    IMU,
+    GIMBAL_AUTO,
+    GIMBAL_ADJUST;
+
+    companion object {
+        val ALL: Set<Calibration> = values().toSet()
+    }
+}
+
+/**
+ * What the C2 button centres. C2 is "put the camera back to the centre" on every aircraft; the
+ * axis is the one that the pilot can move on that aircraft.
+ */
+enum class GimbalCentre {
+    /** The pan goes straight ahead; the tilt stays. The M30 series (design decision). */
+    PAN,
+
+    /** The tilt goes level. The Matrice 4 series: its pilot has no pan control, only tilt
+     *  (design decision). */
+    TILT,
+}
 
 /**
  * Which stream sources give the visible-light picture.

@@ -72,14 +72,11 @@ class AntennaAimView @JvmOverloads constructor(
         invalidate()
     }
 
-    /** Signed angular difference a-b, wrapped into -180..+180 — the shortest way around the
-     *  circle, not the raw arithmetic difference. */
-    private fun angularDiff(a: Double, b: Double): Double {
-        var d = (a - b) % 360.0
-        if (d > 180.0) d -= 360.0
-        if (d < -180.0) d += 360.0
-        return d
-    }
+    /** Signed angular difference a-b, wrapped into -180..<180 — the shortest way around the
+     *  circle, not the raw arithmetic difference. The shared wrap; the one caller takes abs(),
+     *  so the ±180 edge reads the same either way. */
+    private fun angularDiff(a: Double, b: Double): Double =
+        com.dji.sdk.sample.tak.CameraSlantPoint.norm180(a - b)
 
     private var shownRelDeg: Double? = null
 

@@ -109,8 +109,8 @@ object StreamPath {
      * configured logs that instead of an empty path.
      */
     fun logSessionPath(context: Context) {
-        val p = context.getSharedPreferences("takpilot2_tak", Context.MODE_PRIVATE)
-        val streamId = p.getString("video_streamid", "") ?: ""
+        val p = context.getSharedPreferences(TakConnectActivity.PREFS, Context.MODE_PRIVATE)
+        val streamId = p.getString(TakConnectActivity.KEY_V_STREAMID, "") ?: ""
         val randomize = p.getBoolean(PREF_RANDOMIZE, false)
         if (streamId.isEmpty()) {
             AppLog.i(TAG, "no broadcast id configured; stream path not composed")

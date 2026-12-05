@@ -242,7 +242,6 @@ class FpvTextureView @JvmOverloads constructor(
                      cx + fit.width() * fill / 2f, cy + fit.height() * fill / 2f)
         }
         // No bottom-edge shift: nothing is letterboxed any more.
-        val dy = 0f
 
         // setTransform touches the view, thus it goes to the UI thread.
         //

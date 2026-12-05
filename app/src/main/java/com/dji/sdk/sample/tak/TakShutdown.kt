@@ -32,8 +32,8 @@ internal object TakShutdown {
     fun closeEverything(why: String) {
         AppLog.i(TAG, "closing every connection ($why)")
         runCatching { VideoStreamerHolder.stop() }
-        // Before the bridge goes: this posts the GPX write to the logger's worker.
-        runCatching { FlightPathLogger.endSession(why) }
+        // Before the bridge goes: this completes the flight log file on the logger's thread.
+        runCatching { com.taklite.flightlog.FlightLog.endSession(why) }
         runCatching { TakBridgeHolder.stop() }
         runCatching { TakManager.getInstance().disconnect() }
         val cleared = runCatching { ElevatedChannel.clearAndWait(ELEVATED_CLEAR_WAIT_MS) }.getOrDefault(false)

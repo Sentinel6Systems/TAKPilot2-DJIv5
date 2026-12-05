@@ -41,12 +41,29 @@ object DtedIndex {
     /** Elevation (meters, DTED's native vertical datum) at (lat, lon), or null if no
      *  uploaded tile covers the point. */
     fun elevationAt(context: Context, lat: Double, lon: Double): Double? {
-        for (t in ensureLoaded(context)) {
+        // Lock-free once loaded: [tiles] is volatile, and this runs a few hundred times per
+        // look-point walk and once per AR target per frame. Only a cold index takes the lock.
+        for (t in tiles ?: ensureLoaded(context)) {
             val e = t.elevationAt(lat, lon)
             if (e != null) return e
         }
         return null
     }
 
-    fun hasCoverage(context: Context): Boolean = ensureLoaded(context).isNotEmpty()
+    /**
+     * True when a usable tile holds (lat, lon), even where [elevationAt] answers null there.
+     * That null then means a VOID in the data (DTED marks posts it has no height for, and one
+     * void post of the four around a point voids the point), not the end of the data.
+     *
+     * ⚠ NO CONTEXT, ON PURPOSE: this reads only the index that is ALREADY loaded, and answers
+     * false while it is not. [CameraSlantPoint.compute] takes it as a default argument, and it
+     * always asks [elevationAt] under the aircraft first, which loads the index. So the walk
+     * sees the real coverage, and a JVM test (no index ever loaded) sees none — the behaviour
+     * the tests had before this existed.
+     *
+     * A tile whose decode failed is not counted ([DtedTile.usable]): every height in it is
+     * null, and walking through a whole broken cell as a void would put the point far out.
+     */
+    fun covers(lat: Double, lon: Double): Boolean =
+        tiles?.any { it.usable && it.contains(lat, lon) } ?: false
 }

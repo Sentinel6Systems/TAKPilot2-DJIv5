@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- THE AIRSPACE BOX OF THE ENTER FLIGHT CARD, PER-DEVICE.
+         The text size and the padding of the box are for THIS controller's card: the ENTER
+         FLIGHT card of the RC Plus 2 (768dp screen) is narrow, and sizes that suit a wider
+         screen made the box too large there and broke the first line in two (seen on an
+         emulator with that screen). Each size keeps the longest first line,
+         "CURRENT AIRSPACE: Class D - SEG - 200 ft AGL", on one line. -->
+    <dimen name="home_airspace_text_size">12sp</dimen>
+    <dimen name="home_airspace_pad_h">10dp</dimen>
+    <dimen name="home_airspace_pad_v">4dp</dimen>
+    <dimen name="home_airspace_margin_top">4dp</dimen>
+    <dimen name="home_airspace_margin_bottom">6dp</dimen>
+</resources>

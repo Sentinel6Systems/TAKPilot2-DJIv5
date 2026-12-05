@@ -41,12 +41,7 @@ class ScreenCaptureService : Service() {
                 return START_NOT_STICKY
             }
             AppLog.i(TAG, "restart requested — re-starting stream at the current profile")
-            val ok = VideoStreamerHolder.startScreenCapture(applicationContext, proj) { good, msg ->
-                AppLog.i(TAG, "stream status: ok=$good $msg")
-                if (!good) android.os.Handler(mainLooper).post {
-                    Toast.makeText(applicationContext, msg, Toast.LENGTH_LONG).show()
-                }
-            }
+            val ok = VideoStreamerHolder.startScreenCapture(applicationContext, proj, ::onStreamStatus)
             if (!ok) {
                 AppLog.w(TAG, "restart refused — stopping")
                 toast("Video stream could not restart")
@@ -89,10 +84,7 @@ class ScreenCaptureService : Service() {
         projection = proj
         AppLog.i(TAG, "MediaProjection acquired — handing to VideoStreamerHolder")
 
-        val started = VideoStreamerHolder.startScreenCapture(applicationContext, proj) { ok, msg ->
-            AppLog.i(TAG, "stream status: ok=$ok $msg")
-            if (!ok) android.os.Handler(mainLooper).post { Toast.makeText(applicationContext, msg, Toast.LENGTH_LONG).show() }
-        }
+        val started = VideoStreamerHolder.startScreenCapture(applicationContext, proj, ::onStreamStatus)
         if (!started) {
             AppLog.w(TAG, "startScreenCapture refused — no video server configured; stopping")
             toast("Configure the video server in Pre-Flight Setup first")
@@ -100,6 +92,12 @@ class ScreenCaptureService : Service() {
             stopSelf()
         }
         return START_NOT_STICKY
+    }
+
+    /** The stream's status, for both a start and a restart: logged, and a failure toasted. */
+    private fun onStreamStatus(ok: Boolean, msg: String) {
+        AppLog.i(TAG, "stream status: ok=$ok $msg")
+        if (!ok) toast(msg)
     }
 
     private fun startInForeground() {

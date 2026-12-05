@@ -9,6 +9,7 @@ import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.widget.doAfterTextChanged
 import com.dji.sdk.sample.R
 import com.taklite.util.AppLog
 
@@ -46,7 +47,7 @@ class VideoServersPanel(
 ) {
 
     private val prefs: android.content.SharedPreferences =
-        activity.getSharedPreferences("takpilot2_tak", Context.MODE_PRIVATE)
+        activity.getSharedPreferences(TakConnectActivity.PREFS, Context.MODE_PRIVATE)
 
     private val resources get() = activity.resources
     private val packageName: String get() = activity.packageName
@@ -401,14 +402,9 @@ class VideoServersPanel(
             }
         }
 
-        val watcher = object : android.text.TextWatcher {
-            override fun afterTextChanged(s: android.text.Editable?) { if (!loading) save() }
-            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-        }
         listOf(name, host, streamId, user, pass, rtspPort, srtPort, passphrase,
             advSrtPort, advPassphrase)
-            .forEach { it.addTextChangedListener(watcher) }
+            .forEach { it.doAfterTextChanged { if (!loading) save() } }
         for (group in listOf(codecGroup, transportGroup, advGroup, advProtoGroup)) {
             group.setOnCheckedChangeListener { _, _ ->
                 refreshDerived()
@@ -435,8 +431,8 @@ class VideoServersPanel(
     companion object {
         private const val TAG = "VideoServersPanel"
 
-        /** Preference key for one field of one video server slot. Must match the helper of the
-         *  same name in [TakConnectActivity] — the two screens share this store. */
+        /** Preference key for one field of one video server slot. THE ONE HELPER: Pre-Flight's
+         *  [TakConnectActivity] calls this one, as the two share this store. */
         fun vKey(slot: Int, base: String) = "video_s${slot}_$base"
 
         const val ADV_SELF = "self"

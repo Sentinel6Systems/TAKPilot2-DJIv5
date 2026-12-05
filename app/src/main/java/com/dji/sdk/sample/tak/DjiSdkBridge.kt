@@ -197,6 +197,7 @@ object DjiSdkBridge {
                 AircraftStorage.resetOnDisconnect()
                 ControlResponse.resetOnDisconnect()
                 GeoUnlock.resetOnDisconnect()
+                SensorCalibration.resetOnDisconnect()
                 com.dji.sdk.sample.tak.aircraft.AircraftDetector.onProductDisconnected()
             }
 
@@ -330,8 +331,7 @@ object DjiSdkBridge {
             //
             // The description is still the FALLBACK when a fault has no title, so a
             // description-only fault cannot vanish.
-            (humanReason(d.title()) ?: humanReason(d.description()))?.let { r ->
-                val text = r
+            (humanReason(d.title()) ?: humanReason(d.description()))?.let { text ->
                 // Not translated, and not English. Keep the aircraft's own words — that rule
                 // still holds for anything not in the table — but append the code, so an
                 // unreadable warning is at least a warning the pilot can look up.
@@ -344,12 +344,6 @@ object DjiSdkBridge {
         runCatching { onDiagnostics?.invoke(readable) }
     }
 
-    /**
-     * DJI hands back an untranslated enum token instead of a sentence for conditions it has no
-     * localized string for. Showing a pilot SCREAMING_SNAKE is worse than not showing it, so
-     * tokens get turned back into words. Anything already containing lowercase is a real
-     * message and passes through untouched.
-     */
     /**
      * English for aircraft faults that the Matrice 4T reports ONLY in Chinese.
      *
@@ -460,27 +454,11 @@ object DjiSdkBridge {
     }
 
     /**
-     * True when one of the two strings only repeats the other, so the banner must print one.
-     *
-     * Compared on letters and digits alone: the aircraft varies case and punctuation between
-     * the title and the description of the same fault, and adds the fault code in brackets to
-     * one of them. Both of those are repetition, not a second fact.
+     * DJI hands back an untranslated enum token instead of a sentence for conditions it has no
+     * localized string for. Showing a pilot SCREAMING_SNAKE is worse than not showing it, so
+     * tokens get turned back into words. Anything already containing lowercase is a real
+     * message and passes through untouched.
      */
-    private fun repeats(a: String, b: String): Boolean {
-        // ⚠ THE FAULT CODE COMES OUT FIRST (measured in flight). The aircraft put it in
-        // the MIDDLE of the description — "…too low (0x1A420BC5). Upward obstacle…" — so with
-        // the code left in, neither string contained the other and the banner printed the
-        // whole sentence twice, four lines deep over the video. A code is never a second
-        // fact; it is kept by the caller choosing the longer string, not by this compare.
-        val na = FAULT_CODE.replace(a, "").filter { it.isLetterOrDigit() }.lowercase()
-        val nb = FAULT_CODE.replace(b, "").filter { it.isLetterOrDigit() }.lowercase()
-        if (na.isEmpty() || nb.isEmpty()) return true
-        return na.contains(nb) || nb.contains(na)
-    }
-
-    /** A DJI fault code as the aircraft writes it into its own text, with or without brackets. */
-    private val FAULT_CODE = Regex("""\(?0[xX][0-9A-Fa-f]{6,}\)?""")
-
     private fun humanReason(reason: String?): String? {
         val raw = reason?.trim().orEmpty()
         if (raw.isEmpty()) return null

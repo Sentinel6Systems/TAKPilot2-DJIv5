@@ -108,6 +108,51 @@ class CameraSlantPointTest {
         assertTrue(p.elevationMeters.isNaN())
     }
 
+    /** A coverage rule for the walk: true where a tile holds the point, by distance. */
+    private fun coverage(covers: (Double) -> Boolean): (Double, Double) -> Boolean = { la, lo ->
+        covers(CameraSlantPoint.distanceMeters(lat, lon, la, lo))
+    }
+
+    // A VOID (null inside a tile) in front of a hill. The walk took the first null
+    // as the end of the data and went on over level ground: 60 / tan 3 = 1145 m, beyond the
+    // hill. With the tile still there, it steps over the void and meets the hill.
+    @Test
+    fun aVoidInFrontOfAHillIsSteppedOver() {
+        val hill = profile(0.0 to 100.0, 400.0 to 100.0, 500.0 to 160.0, 600.0 to 100.0)
+        val withVoid: (Double) -> Double? = { d -> if (d in 250.0..450.0) null else hill(d) }
+        val p = CameraSlantPoint.compute(
+            lat, lon, 60.0, bearing, -3.0, terrain(withVoid), covered = coverage { true })
+        assertTrue("range was ${p.rangeMeters}", p.rangeMeters in 450.0..500.0)
+        // On the hill's slope, and the height is the hill's there.
+        assertEquals(160.0 - p.rangeMeters * downSlope(3.0), hill(p.rangeMeters)!!, 0.5)
+        assertEquals(hill(p.rangeMeters)!!, p.elevationMeters, 0.5)
+
+        // The same void with NO tile there is the end of the data: level ground, as before.
+        val old = CameraSlantPoint.compute(
+            lat, lon, 60.0, bearing, -3.0, terrain(withVoid), covered = coverage { false })
+        assertEquals(60.0 / downSlope(3.0), old.rangeMeters, 1.0)
+    }
+
+    // Leaving coverage still ends the walk, also after a void inside the data.
+    @Test
+    fun leavingTheTilesStillEndsTheWalk() {
+        // Data to 200 m, level at 100 m; past 200 m no tile. 60 m high, 5 degrees: 686 m.
+        val inData = coverage { d -> d <= 200.0 }
+        val p = CameraSlantPoint.compute(
+            lat, lon, 60.0, bearing, -5.0, terrain { d -> if (d <= 200.0) 100.0 else null },
+            covered = inData)
+        assertEquals(60.0 / downSlope(5.0), p.rangeMeters, 1.0)
+        assertTrue(p.elevationMeters.isNaN())
+
+        // A void at 100-150 m inside the tile, then the tile ends: the same answer.
+        val q = CameraSlantPoint.compute(
+            lat, lon, 60.0, bearing, -5.0,
+            terrain { d -> if (d <= 200.0 && d !in 100.0..150.0) 100.0 else null },
+            covered = inData)
+        assertEquals(60.0 / downSlope(5.0), q.rangeMeters, 1.0)
+        assertTrue(q.elevationMeters.isNaN())
+    }
+
     @Test
     fun noGroundInsideTheLimitIsHeldAtTheLimit() {
         // 2 degrees down over ground that falls 5 %: the line never meets it.

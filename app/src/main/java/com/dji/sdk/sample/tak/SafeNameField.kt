@@ -1,9 +1,8 @@
 package com.dji.sdk.sample.tak
 
-import android.text.Editable
 import android.text.InputFilter
-import android.text.TextWatcher
 import android.widget.EditText
+import androidx.core.widget.doAfterTextChanged
 
 /** Puts [SafeName] on an input field. */
 object SafeNameField {
@@ -24,10 +23,6 @@ object SafeNameField {
                 else "Not allowed: ${SafeName.badChars(name)}. Use letters, digits, - and _ only."
         }
         check()
-        field.addTextChangedListener(object : TextWatcher {
-            override fun afterTextChanged(s: Editable?) = check()
-            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-        })
+        field.doAfterTextChanged { check() }
     }
 }

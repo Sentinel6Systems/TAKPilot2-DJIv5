@@ -125,6 +125,11 @@ object TakDropMarkers {
         var cotUid: String?,
         /** The one reticle-tap pin. See [quickPin]. */
         val quick: Boolean = false,
+        /**
+         * When this marker ends on this controller, wall-clock ms: the stale time of its last
+         * send, or of its drop when it was never sent. See [DropMarkerExpiry].
+         */
+        var staleAtMs: Long = DropMarkerExpiry.staleAt(System.currentTimeMillis()),
     )
 
     /** Read-only snapshot for the markers list panel. */
@@ -155,7 +160,37 @@ object TakDropMarkers {
         appContext = context.applicationContext
         load()
         AppLog.v(TAG, "init: ${pins.size} pins restored")
+        expireOld()
+        main.removeCallbacks(expiryTick)
+        main.postDelayed(expiryTick, EXPIRY_CHECK_MS)
     }
+
+    /**
+     * Removes each dropped marker whose time is over (see [DropMarkerExpiry]): from the list,
+     * from the map and from storage. The team's copies ended at the same time, thus nothing is
+     * sent. Main thread.
+     */
+    private fun expireOld() {
+        val now = System.currentTimeMillis()
+        val old = pins.values.filter { DropMarkerExpiry.isExpired(it.staleAtMs, now) }
+        if (old.isEmpty()) return
+        for (pin in old) {
+            pins.remove(pin.key)
+            AppLog.i(TAG, "dropped marker \"${pin.name}\" removed: its 72 hours are over")
+        }
+        save()
+        rebuild()
+    }
+
+    /** A marker ends while the application runs too, not only at the next start. */
+    private val expiryTick = object : Runnable {
+        override fun run() {
+            runCatching { expireOld() }
+            main.postDelayed(this, EXPIRY_CHECK_MS)
+        }
+    }
+
+    private const val EXPIRY_CHECK_MS = 60_000L
 
     /** Called by [TakMapMarkers.onMapReady] once the flight screen's style exists. */
     fun onMapReady(readyStyle: Style) {
@@ -201,22 +236,25 @@ object TakDropMarkers {
      * number. Only a preview — the counter isn't consumed until [placeAt] is handed back this
      * exact string, so a pilot who types a custom name doesn't burn a number and leave a gap.
      */
-    fun nextAutoName(): String = "${droneCallsign()}-P${counter() + 1}"
+    fun nextAutoName(): String = autoName(counter())
+
+    private fun autoName(count: Int): String = "${droneCallsign()}-P${count + 1}"
 
     private fun droneCallsign(): String {
         val ctx = appContext ?: return "sUAS"
-        return ctx.getSharedPreferences("takpilot2_tak", Context.MODE_PRIVATE)
-            .getString("callsign", "sUAS")?.takeIf { it.isNotBlank() } ?: "sUAS"
+        return ctx.getSharedPreferences(TakConnectActivity.PREFS, Context.MODE_PRIVATE)
+            .getString(TakAutoConnect.KEY_CALLSIGN, "sUAS")?.takeIf { it.isNotBlank() } ?: "sUAS"
     }
 
     private fun counter(): Int = appContext
         ?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         ?.getInt(KEY_COUNTER, 0) ?: 0
 
-    private fun consumeCounter() {
+    /** [count] is the value the auto-name was built from, already read by the caller. */
+    private fun consumeCounter(count: Int) {
         val ctx = appContext ?: return
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putInt(KEY_COUNTER, counter() + 1).apply()
+            .putInt(KEY_COUNTER, count + 1).apply()
     }
 
     /** Manual reset (pilot-triggered, e.g. after a Clear All) — next auto-name goes back to
@@ -243,9 +281,10 @@ object TakDropMarkers {
      * the string from [nextAutoName] unchanged to also consume the auto-name counter.
      */
     fun placeAt(aff: Affiliation, lat: Double, lon: Double, alt: Double, name: String) {
-        val autoName = nextAutoName()
+        val count = counter()
+        val autoName = autoName(count)
         val finalName = name.trim().ifEmpty { autoName }
-        if (finalName == autoName) consumeCounter()
+        if (finalName == autoName) consumeCounter(count)
 
         val pin = Pin(
             key = "${aff.id}-${System.nanoTime()}",
@@ -283,6 +322,8 @@ object TakDropMarkers {
         }
         val isFirstSend = pin.cotUid == null
         pin.cotUid = sent
+        // The team's copy ends 72 hours after THIS send. This controller's copy ends then too.
+        pin.staleAtMs = DropMarkerExpiry.staleAt(System.currentTimeMillis())
         save()
         if (feed != null) {
             // Register the uid in the feed's /contents so it shows for feed subscribers.
@@ -318,7 +359,7 @@ object TakDropMarkers {
     private fun scheduleRebroadcast(pin: Pin) {
         if (pin.quick) return
         val key = pin.key
-        rebroadcast.postDelayed({
+        main.postDelayed({
             val live = pins[key] ?: run {
                 AppLog.v(TAG, "rebroadcast skipped — pin $key no longer exists")
                 return@postDelayed
@@ -333,11 +374,11 @@ object TakDropMarkers {
             // pin holds NOW, so a rename or move inside the delay window is carried too.
             tak.sendMarkerWithUid(uid, live.lat, live.lon, cotAltitude(live.alt), live.affiliation.id,
                 live.name, "", TakMissionManager.joinedFeed)
+            live.staleAtMs = DropMarkerExpiry.staleAt(System.currentTimeMillis())
+            save()
             AppLog.i(TAG, "rebroadcast \"${live.name}\" uid=$uid (catches late-joining clients)")
         }, REBROADCAST_DELAY_MS)
     }
-
-    private val rebroadcast = android.os.Handler(android.os.Looper.getMainLooper())
 
     /** Long enough for a late client to finish connecting, short enough to still be the same
      *  tactical moment. */
@@ -360,9 +401,9 @@ object TakDropMarkers {
      * list without it quietly becoming an ordinary pin (or, worse, a second quick drop becoming
      * possible). Deleting it from the markers list is what frees the slot.
      */
-    fun quickPin(): PinInfo? = pins.values.firstOrNull { it.quick }?.let {
-        PinInfo(it.key, it.name, it.affiliation, it.lat, it.lon, it.alt)
-    }
+    fun quickPin(): PinInfo? = pins.values.firstOrNull { it.quick }?.toInfo()
+
+    private fun Pin.toInfo() = PinInfo(key, name, affiliation, lat, lon, alt)
 
     /**
      * Place the quick-drop pin. No-op returning false if one already exists — the caller decides
@@ -399,9 +440,7 @@ object TakDropMarkers {
     // ---- Markers list panel / row actions ----
 
     /** Snapshot of all dropped pins for the markers list panel, newest first. */
-    fun listPins(): List<PinInfo> = pins.values.reversed().map {
-        PinInfo(it.key, it.name, it.affiliation, it.lat, it.lon, it.alt)
-    }
+    fun listPins(): List<PinInfo> = pins.values.reversed().map { it.toInfo() }
 
     /** Re-aim to the current crosshair and re-send with the stored uid — moves the marker in
      *  place on other TAK clients instead of duplicating it. */
@@ -498,6 +537,7 @@ object TakDropMarkers {
                     // Only written when set: an absent key reads back as false, so pins saved
                     // before quick-drop existed load unchanged.
                     if (p.quick) put("quick", true)
+                    put("st", p.staleAtMs)
                 })
             }
             ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
@@ -542,6 +582,7 @@ object TakDropMarkers {
                         aff ?: Affiliation.UNKNOWN, o.optString("name", "Marker"),
                         o.optString("uid", "").takeIf { it.isNotEmpty() },
                         o.optBoolean("quick", false),
+                        DropMarkerExpiry.onLoad(o.optLong("st", 0L), System.currentTimeMillis()),
                     )
                 } catch (e: Exception) {
                     malformed++

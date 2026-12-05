@@ -37,6 +37,10 @@
                 style="@style/pfRailItem"
                 android:text="Memory Card" />
             <TextView
+                android:id="@+id/pfRailCalibration"
+                style="@style/pfRailItem"
+                android:text="Calibration" />
+            <TextView
                 android:id="@+id/pfRailTak"
                 style="@style/pfRailItem"
                 android:text="TAK" />
@@ -48,6 +52,10 @@
                 android:id="@+id/pfRailMapData"
                 style="@style/pfRailItem"
                 android:text="Map Data" />
+            <TextView
+                android:id="@+id/pfRailAirData"
+                style="@style/pfRailItem"
+                android:text="AirData" />
             <TextView
                 android:id="@+id/pfRailSpeaker"
                 style="@style/pfRailItem"
@@ -525,6 +533,250 @@
         </LinearLayout>
 
         <LinearLayout
+            android:id="@+id/pfTabCalibration"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+        <!-- CALIBRATION, ITS OWN GROUP (design decision).
+             Compass, IMU, Gimbal Auto and Gimbal Adjust. One card each: the State the aircraft
+             reports, the steps, one button, and a status line that is GONE when it has nothing
+             to say. A card the aircraft cannot do is GONE (AircraftProfile.calibrations).
+             A touch on a button checks the aircraft first (linked, landed, motors off, nothing
+             running; CalibrationCheck), then asks in a confirm dialog, then checks again.
+             Gimbal Adjust has no dialog for each step: it uses the last read of the aircraft. -->
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Calibration"
+            android:textColor="@color/tp_text_primary"
+            android:textSize="17sp"
+            android:textStyle="bold"
+            android:paddingBottom="4dp" />
+        <TextView
+            android:id="@+id/calNone"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:visibility="gone"
+            android:text="Connect the aircraft to see its calibrations."
+            android:textColor="@color/tp_text_secondary"
+            android:textSize="12sp" />
+
+        <LinearLayout
+            android:id="@+id/calCompassCard"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+        <TextView style="@style/calCardTitle" android:text="Compass" />
+        <LinearLayout style="@style/takFormRow" android:gravity="bottom">
+            <LinearLayout style="@style/takColumn">
+                <TextView style="@style/takLabelStyle" android:text="State" />
+                <TextView
+                    android:id="@+id/calCompassState"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="—"
+                    android:textColor="@color/tp_text_tertiary"
+                    android:textSize="12sp" />
+            </LinearLayout>
+            <LinearLayout style="@style/takColumn">
+                <Button
+                    android:id="@+id/calCompassButton"
+                    style="@style/TakButton.Neutral"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Calibrate Compass" />
+            </LinearLayout>
+        </LinearLayout>
+        <TextView
+            android:id="@+id/calCompassSteps"
+            style="@style/calSteps"
+            android:text="1. Land the aircraft. Stop the motors.&#10;2. Move away from metal, cars and buildings.&#10;3. Touch Calibrate Compass.&#10;4. Hold the aircraft level, 1 m above the ground. Turn it 360°.&#10;5. Point the nose down. Turn it 360°." />
+        <TextView
+            android:id="@+id/calCompassStatus"
+            style="@style/calStatus"
+            android:visibility="gone" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/calImuCard"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+        <TextView style="@style/calCardTitle" android:text="IMU" />
+        <LinearLayout style="@style/takFormRow" android:gravity="bottom">
+            <LinearLayout style="@style/takColumn">
+                <TextView style="@style/takLabelStyle" android:text="State" />
+                <TextView
+                    android:id="@+id/calImuState"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="—"
+                    android:textColor="@color/tp_text_tertiary"
+                    android:textSize="12sp" />
+            </LinearLayout>
+            <LinearLayout style="@style/takColumn">
+                <Button
+                    android:id="@+id/calImuButton"
+                    style="@style/TakButton.Neutral"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Calibrate IMU" />
+            </LinearLayout>
+        </LinearLayout>
+        <TextView
+            android:id="@+id/calImuSteps"
+            style="@style/calSteps"
+            android:text="1. Put the aircraft on dry, level ground.&#10;2. Stop the motors. Do not move the aircraft.&#10;3. Touch Calibrate IMU. You cannot stop it after it starts.&#10;4. When the app tells you, turn the aircraft onto the next side.&#10;5. When it is done, restart the aircraft." />
+        <TextView
+            android:id="@+id/calImuStatus"
+            style="@style/calStatus"
+            android:visibility="gone" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/calGimbalCard"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+        <TextView style="@style/calCardTitle" android:text="Gimbal Auto" />
+        <LinearLayout style="@style/takFormRow" android:gravity="bottom">
+            <LinearLayout style="@style/takColumn" />
+            <LinearLayout style="@style/takColumn">
+                <Button
+                    android:id="@+id/calGimbalButton"
+                    style="@style/TakButton.Neutral"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Calibrate Gimbal" />
+            </LinearLayout>
+        </LinearLayout>
+        <TextView
+            android:id="@+id/calGimbalSteps"
+            style="@style/calSteps"
+            android:text="1. Put the aircraft on level ground. Remove the gimbal cover.&#10;2. Stop the motors.&#10;3. Touch Calibrate Gimbal.&#10;4. Do not move the aircraft until it is done." />
+        <TextView
+            android:id="@+id/calGimbalStatus"
+            style="@style/calStatus"
+            android:visibility="gone" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/calAdjustCard"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+        <TextView style="@style/calCardTitle" android:text="Gimbal Adjust" />
+        <TextView
+            android:id="@+id/calAdjustSteps"
+            style="@style/calSteps"
+            android:text="1. Point the camera at the horizon.&#10;2. Touch − or + until the horizon is level with the line.&#10;3. Touch Reset All to go back to zero." />
+        <FrameLayout
+            android:id="@+id/calAdjustVideo"
+            android:layout_width="320dp"
+            android:layout_height="180dp"
+            android:layout_marginTop="6dp"
+            android:background="@color/tp_bg_flight">
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_gravity="center_vertical"
+                android:background="@color/tp_state_caution" />
+        </FrameLayout>
+        <LinearLayout
+            android:id="@+id/calAdjustRollRow"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:paddingTop="4dp">
+            <TextView
+                android:layout_width="56dp"
+                android:layout_height="wrap_content"
+                android:text="Roll"
+                android:textColor="@color/tp_text_secondary"
+                android:textSize="12sp" />
+            <Button
+                android:id="@+id/calAdjustRollMinus"
+                style="@style/takFovStepButton"
+                android:text="−" />
+            <TextView
+                android:id="@+id/calAdjustRollTotal"
+                style="@style/takFovValue"
+                android:text="—" />
+            <Button
+                android:id="@+id/calAdjustRollPlus"
+                style="@style/takFovStepButton"
+                android:text="+" />
+        </LinearLayout>
+        <LinearLayout
+            android:id="@+id/calAdjustPitchRow"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:paddingTop="4dp">
+            <TextView
+                android:layout_width="56dp"
+                android:layout_height="wrap_content"
+                android:text="Pitch"
+                android:textColor="@color/tp_text_secondary"
+                android:textSize="12sp" />
+            <Button
+                android:id="@+id/calAdjustPitchMinus"
+                style="@style/takFovStepButton"
+                android:text="−" />
+            <TextView
+                android:id="@+id/calAdjustPitchTotal"
+                style="@style/takFovValue"
+                android:text="—" />
+            <Button
+                android:id="@+id/calAdjustPitchPlus"
+                style="@style/takFovStepButton"
+                android:text="+" />
+        </LinearLayout>
+        <LinearLayout
+            android:id="@+id/calAdjustYawRow"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:paddingTop="4dp">
+            <TextView
+                android:layout_width="56dp"
+                android:layout_height="wrap_content"
+                android:text="Yaw"
+                android:textColor="@color/tp_text_secondary"
+                android:textSize="12sp" />
+            <Button
+                android:id="@+id/calAdjustYawMinus"
+                style="@style/takFovStepButton"
+                android:text="−" />
+            <TextView
+                android:id="@+id/calAdjustYawTotal"
+                style="@style/takFovValue"
+                android:text="—" />
+            <Button
+                android:id="@+id/calAdjustYawPlus"
+                style="@style/takFovStepButton"
+                android:text="+" />
+        </LinearLayout>
+        <Button
+            android:id="@+id/calAdjustReset"
+            style="@style/TakButton.Neutral"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="Reset All" />
+        <TextView
+            android:id="@+id/calAdjustStatus"
+            style="@style/calStatus"
+            android:visibility="gone" />
+        </LinearLayout>
+        </LinearLayout>
+
+        <LinearLayout
             android:id="@+id/pfTabTak"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -814,7 +1066,7 @@
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="The flight screen shows the FAA altitude ceiling at your position. Download the data on Wi-Fi before you go.\n\n⚠ This is advice only. It is NOT an authorization to fly, and it does not change the max altitude of the aircraft."
+            android:text="The flight screen shows the FAA altitude ceiling at your position. Download the data on Wi-Fi before you go.\n\nThis is information from the FAA. It does not change the max altitude of the aircraft."
             android:textColor="@color/tp_text_tertiary"
             android:textSize="11sp"
             android:paddingBottom="10dp" />
@@ -1096,6 +1348,42 @@
         </LinearLayout>
 
 
+        </LinearLayout>
+
+        <!-- THE AIRDATA GROUP. The lock is in the title row, as in the
+             TAK and Video groups. The rows are in panel_airdata.xml. -->
+        <LinearLayout
+            android:id="@+id/pfTabAirData"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:paddingTop="16dp"
+            android:paddingBottom="16dp">
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="AirData"
+                android:textColor="@color/tp_text_primary"
+                android:textSize="22sp"
+                android:textStyle="bold" />
+            <CheckBox
+                android:id="@+id/airdataLockConfig"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:buttonTint="@color/tp_accent"
+                android:text="Lock configuration"
+                android:textColor="@color/tp_text_primary"
+                android:textSize="14sp" />
+        </LinearLayout>
+
+        <include layout="@layout/panel_airdata" />
         </LinearLayout>
 
         <LinearLayout

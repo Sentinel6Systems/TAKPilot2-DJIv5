@@ -63,7 +63,8 @@ internal object ElevatedChannel {
         override fun connectVideoChannel(host: String, port: Int, trustStore: String, clientCert: String) =
             // acceptInbound = true (design decision): the Elevated channels are the pilot's
             // to choose, so what arrives on them is traffic they asked for.
-            tm.connectVideoChannel(host, port, trustStore, TakCertEnroller.DEFAULT_P12_PASSWORD, clientCert, TakCertEnroller.DEFAULT_P12_PASSWORD, true)
+            tm.connectVideoChannel(host, port, trustStore, TakCertEnroller.DEFAULT_P12_PASSWORD,
+                clientCert, TakCertEnroller.DEFAULT_P12_PASSWORD, true)
         override fun clearVideoChannel() = tm.clearVideoChannel()
         override fun isEmergencyBroadcastActive() = tm.isEmergencyBroadcastActive()
         override fun cancelEmergencyBroadcast() = tm.cancelEmergencyBroadcast()
@@ -79,7 +80,7 @@ internal object ElevatedChannel {
     internal var clock: () -> Long = { android.os.SystemClock.elapsedRealtime() }
     internal var sleeper: (Long) -> Unit = { Thread.sleep(it) }
     /** A line in the active flight's record. */
-    internal var record: (String) -> Unit = { FlightPathLogger.event(it) }
+    internal var record: (String) -> Unit = { com.taklite.flightlog.FlightLog.event(it) }
 
     /** When the last client was started; touched only on the executor (and by the test seam). */
     @Volatile internal var lastDialAtMs = 0L
@@ -129,7 +130,7 @@ internal object ElevatedChannel {
             return
         }
         if (!prefs.getBoolean(TakAutoConnect.KEY_CHB_ENABLED, false) ||
-            prefs.getBoolean("chb_logged_out", false) || !certsUsable()
+            prefs.getBoolean(TakAutoConnect.KEY_CHB_LOGGED_OUT, false) || !certsUsable()
         ) return
         if (!force && live.isVideoChannelConfigured()) {
             AppLog.v(TAG, "video channel already configured — not re-dialling")
@@ -183,11 +184,11 @@ internal object ElevatedChannel {
         // The broadcast first. It is a timed override ON the split, its only stop control is
         // the flight-screen notice BASIC removes, and clearVideoChannel does NOT end it.
         if (live.isEmergencyBroadcastActive()) {
-            AppLog.i(TAG, "Basic: cancelling the running Emergency Broadcast")
+            AppLog.i(TAG, "Basic: cancelling the running Broadcast Override")
             // ⚠ The cancel's own record line is the core's plain "cancelled" — the same line as
             // the pilot's touch-and-hold stop. This line, just before it, says why. Written
             // from here because the shared core is not changed from this application.
-            record("emergency-broadcast ended by the change to Basic mode")
+            record("broadcast-override ended by the change to Basic mode")
             live.cancelEmergencyBroadcast()
         }
         // clearVideoChannel is the REMOVAL (restores single-connection behaviour);

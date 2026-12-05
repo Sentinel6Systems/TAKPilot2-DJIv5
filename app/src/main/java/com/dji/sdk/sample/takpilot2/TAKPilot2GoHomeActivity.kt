@@ -3,7 +3,6 @@ package com.dji.sdk.sample.takpilot2
 import androidx.core.content.ContextCompat
 import android.app.AlertDialog
 import android.content.Intent
-import android.graphics.Color
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -18,24 +17,18 @@ import com.dji.sdk.sample.tak.DebugActivity
 import com.dji.sdk.sample.tak.DjiSdkBridge
 import com.dji.sdk.sample.tak.AircraftStorage
 import com.dji.sdk.sample.tak.DjiObstacleState
-import com.dji.sdk.sample.tak.ControlResponse
+import com.dji.sdk.sample.tak.AirspaceCard
 import com.dji.sdk.sample.tak.FlightLimitsController
-import com.dji.sdk.sample.tak.FlightPathLogger
 import com.dji.sdk.sample.tak.MediaServerProbe
 import com.dji.sdk.sample.tak.VideoTransport
 import com.dji.sdk.sample.tak.TakAutoConnect
-import com.dji.sdk.sample.tak.TakBridgeHolder
 import com.dji.sdk.sample.tak.TakShutdown
 import com.dji.sdk.sample.tak.TakConnectActivity
 import com.dji.sdk.sample.tak.TakForegroundService
-import com.dji.sdk.sample.tak.VideoStreamerHolder
 import com.taklite.client.tak.TakManager
 import com.taklite.util.AppLog
 import dji.sdk.keyvalue.key.KeyTools
 import dji.sdk.keyvalue.key.ProductKey
-import dji.sdk.keyvalue.value.flightcontroller.FailsafeAction
-import dji.sdk.keyvalue.value.common.ComponentIndexType
-import dji.sdk.keyvalue.key.GimbalKey
 import dji.sdk.keyvalue.key.FlightControllerKey
 import dji.v5.common.error.IDJIError
 import dji.v5.common.callback.CommonCallbacks
@@ -58,23 +51,23 @@ class TAKPilot2GoHomeActivity : AppCompatActivity() {
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var aircraft: TextView
     private lateinit var sdk: TextView
-    private lateinit var batteryLevels: TextView
+    private lateinit var faaCeiling: TextView
+    private lateinit var altLimits: TextView
     private lateinit var storage: TextView
     private lateinit var avoidance: TextView
     private lateinit var geoUnlock: TextView
-    private lateinit var signalLoss: TextView
     private lateinit var stickMode: TextView
-    private lateinit var controlResponse: TextView
     private lateinit var initializing: TextView
     /** The controller's stick mapping as the RC reports it. Written by Pre-Flight and, until
      *  now, never read back — so this row is the first thing that can contradict it. */
     @Volatile private var aircraftStickMode: ControlMode? = null
     /** The failsafe, pitch speed and battery thresholds READ HERE rather than borrowed from
      *  whatever another screen happened to leave behind. See [readReadinessState]. */
-    @Volatile private var aircraftFailsafeHere: FailsafeAction? = null
-    @Volatile private var aircraftPitchSpeedHere: Int? = null
-    @Volatile private var warnPctHere: Int? = null
-    @Volatile private var critPctHere: Int? = null
+    /** The two altitude limits and the position, for the airspace lines. Metres; null = the
+     *  aircraft did not answer. See [renderAirspace]. */
+    @Volatile private var maxAltMHere: Int? = null
+    @Volatile private var rthAltMHere: Int? = null
+    @Volatile private var positionHere: dji.sdk.keyvalue.value.common.LocationCoordinate3D? = null
     private lateinit var takStatus: TextView
     private lateinit var takDot: android.view.View
     private lateinit var network: TextView
@@ -96,6 +89,34 @@ class TAKPilot2GoHomeActivity : AppCompatActivity() {
         }
     }
 
+    /** Time of the last Enter Flight that opened a screen. See [enterFlight]. */
+    private var enterFlightAtMs = 0L
+
+    /**
+     * ⚠ ONE FLIGHT SCREEN AT A TIME — see TAKPilot2GoFlightActivity.liveInstances.
+     * A second tap within a second is the same press twice and is dropped. If the last flight
+     * screen is still closing (Back, then a quick Enter Flight), the new one opens when the old
+     * one has finished closing, which takes a fraction of a second, so the pilot sees no delay.
+     */
+    private fun enterFlight() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - enterFlightAtMs < ENTER_FLIGHT_GUARD_MS) {
+            AppLog.v(TAG, "Enter Flight: second tap within ${ENTER_FLIGHT_GUARD_MS}ms ignored")
+            return
+        }
+        enterFlightAtMs = now
+        if (TAKPilot2GoFlightActivity.liveInstances > 0) {
+            AppLog.i(TAG, "Enter Flight: the last flight screen is still closing — opening after it")
+            TAKPilot2GoFlightActivity.onAllClosed = {
+                if (!isFinishing && !isDestroyed) {
+                    startActivity(Intent(this, TAKPilot2GoFlightActivity::class.java))
+                }
+            }
+            return
+        }
+        startActivity(Intent(this, TAKPilot2GoFlightActivity::class.java))
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Before anything else that can throw: the flight screen's OOM-restart guard reads this
@@ -106,13 +127,12 @@ class TAKPilot2GoHomeActivity : AppCompatActivity() {
 
         aircraft = findViewById(R.id.homeAircraft)
         sdk = findViewById(R.id.homeSdk)
-        batteryLevels = findViewById(R.id.homeBatteryLevels)
+        faaCeiling = findViewById(R.id.homeFaaCeiling)
+        altLimits = findViewById(R.id.homeAltLimits)
         storage = findViewById(R.id.homeStorage)
         avoidance = findViewById(R.id.homeAvoidance)
         geoUnlock = findViewById(R.id.homeGeoUnlock)
-        signalLoss = findViewById(R.id.homeSignalLoss)
         stickMode = findViewById(R.id.homeStickMode)
-        controlResponse = findViewById(R.id.homeControlResponse)
         initializing = findViewById(R.id.homeInitializing)
         takStatus = findViewById(R.id.homeTakStatus)
         takDot = findViewById(R.id.homeTakDot)
@@ -153,7 +173,7 @@ class TAKPilot2GoHomeActivity : AppCompatActivity() {
 
         findViewById<android.view.View>(R.id.homeEnterFlight).setOnClickListener {
             AppLog.v(TAG, "tap: Enter Flight")
-            startActivity(Intent(this, TAKPilot2GoFlightActivity::class.java))
+            enterFlight()
         }
         findViewById<Button>(R.id.homeTakSetup).setOnClickListener {
             AppLog.v(TAG, "tap: Pre-Flight Setup")
@@ -193,9 +213,9 @@ class TAKPilot2GoHomeActivity : AppCompatActivity() {
     private fun doQuit() {
         AppLog.i(TAG, "STOP/QUIT — tearing down and killing process")
         // The stream, the flight record, the bridge and BOTH TAK connections — the Elevated one
-        // must not be left to killProcess. The GPX write is posted to the logger's worker,
-        // and the 200ms delay before killProcess below is what lets it land; if it does not, the
-        // orphan sweep completes it at the next launch — the CSV is already on disk either way.
+        // must not be left to killProcess. The flight log's close is posted to the
+        // logger's thread, and the 200ms delay before killProcess below lets it complete. If it
+        // does not, the next start gives the `.part` file its name; its rows are in the file.
         TakShutdown.closeEverything("stop/quit")
         runCatching { TakForegroundService.stop(applicationContext) }
         handler.removeCallbacksAndMessages(null)
@@ -223,6 +243,9 @@ class TAKPilot2GoHomeActivity : AppCompatActivity() {
         // attempt can be the only one a pilot ever gets, even when they think they have
         // relaunched the app. See TakAutoConnect.retryIfDown.
         TakAutoConnect.retryIfDown(applicationContext)
+        // A flight log that waits goes to AirData now, when the automatic upload is on.
+        lastNetState = null
+        com.taklite.flightlog.FlightLogUploader.requestAuto("home")
         // Same reasoning, same trap, a different reader: the avoidance read is bounded and
         // gives up, so a pilot looking at this card is the moment to ask again. No-op when
         // the aircraft is absent or everything is already known. See
@@ -278,15 +301,12 @@ class TAKPilot2GoHomeActivity : AppCompatActivity() {
         }
         sdk.text = "MSDK 5.18"
 
-        // Battery levels, straight from the AIRCRAFT — never the saved preference. If Apply
-        // did not take, this is where it shows, so falling back to what the pilot typed would
-        // hide the one failure this line exists to catch. Blank before a product is connected
-        // and a dash until the aircraft answers: unknown must not look like a value.
-        // ONE writer for this row — see refreshBatteryRow. It used to be painted here from
-        // FlightLimitsController's statics, which are only populated once Pre-Flight has run;
-        // this screen now reads the thresholds itself and that call would have overwritten
-        // the fresh values with the stale ones on every resume.
-        refreshBatteryRow()
+        // The airspace lines. ONE writer for them: renderAirspace.
+        if (productType == null) {
+            maxAltMHere = null; rthAltMHere = null; positionHere = null
+        }
+        renderAirspace()
+        renderReadiness()
 
         // WHERE THE CAMERA WILL WRITE. Blunt about the one case that loses footage: red when
         // the target is internal memory or the card cannot be written, green for a verified
@@ -295,19 +315,26 @@ class TAKPilot2GoHomeActivity : AppCompatActivity() {
             AircraftStorage.refresh { runOnUiThread { renderStorage(); renderReadiness() } }
             readReadinessState()
         }
+        // No second renderReadiness() here: the call above has just painted it, and every
+        // read above repaints it again when it answers.
         renderStorage()
-        renderReadiness()
 
         val connected = TakManager.getInstance().isConnected
         val color = if (connected) ContextCompat.getColor(applicationContext, R.color.tp_state_go) else ContextCompat.getColor(applicationContext, R.color.tp_state_danger)
         takStatus.text = if (connected) "TAK: Connected" else "TAK: Disconnected"
         takStatus.setTextColor(color)
-        (takDot.background as? android.graphics.drawable.GradientDrawable)?.setColor(color)
-            ?: takDot.background?.setTint(color)
+        paintDot(takDot, color)
 
         updateNetwork()
         updatePermissions()
         updateMediaServer()
+    }
+
+    /** Colours a status dot: a round shape drawable takes the colour directly, anything else
+     *  is tinted. One place, so the four status rows cannot paint their dots differently. */
+    private fun paintDot(dot: android.view.View, color: Int) {
+        (dot.background as? android.graphics.drawable.GradientDrawable)?.setColor(color)
+            ?: dot.background?.setTint(color)
     }
 
     /**
@@ -331,8 +358,7 @@ class TAKPilot2GoHomeActivity : AppCompatActivity() {
         val color = ContextCompat.getColor(applicationContext,
             if (ok) R.color.tp_state_go else R.color.tp_state_danger)
         permissionsStatus.setTextColor(color)
-        (permissionsDot.background as? android.graphics.drawable.GradientDrawable)?.setColor(color)
-            ?: permissionsDot.background?.setTint(color)
+        paintDot(permissionsDot, color)
     }
 
     /** The probe runs off the UI thread; these hold its last answer between refreshes. */
@@ -380,12 +406,20 @@ class TAKPilot2GoHomeActivity : AppCompatActivity() {
             else -> R.color.tp_state_unknown
         })
         mediaStatus.setTextColor(color)
-        (mediaDot.background as? android.graphics.drawable.GradientDrawable)?.setColor(color)
-            ?: mediaDot.background?.setTint(color)
+        paintDot(mediaDot, color)
     }
+
+    /** The network state of the last status update. Null = this screen was just opened. */
+    private var lastNetState: NetworkStatus.State? = null
 
     private fun updateNetwork() {
         val net = NetworkStatus.read(this)
+        // The internet came back while this screen is open: the flight logs that wait can go.
+        if (net.state == NetworkStatus.State.CONNECTED && lastNetState != null &&
+            lastNetState != NetworkStatus.State.CONNECTED) {
+            com.taklite.flightlog.FlightLogUploader.requestAuto("home internet")
+        }
+        lastNetState = net.state
         val bars = net.bars()
         val suffix = if (bars.isEmpty()) "" else "  $bars"
         // ⚠ THE WORDING IS "WIFI:", DELIBERATELY. This row once said "Network:" while the same
@@ -408,11 +442,13 @@ class TAKPilot2GoHomeActivity : AppCompatActivity() {
         network.setTextColor(color)
         // Same dot treatment as the TAK line it sits under, so the two read as one status block
         // rather than a status and a caption.
-        (networkDot.background as? android.graphics.drawable.GradientDrawable)?.setColor(color)
-            ?: networkDot.background?.setTint(color)
+        paintDot(networkDot, color)
     }
 
     companion object {
+        /** A second Enter Flight tap inside this window is the same press. See enterFlight. */
+        private const val ENTER_FLIGHT_GUARD_MS = 1_000L
+
         /** How long "READING AIRCRAFT…" may claim values are still arriving. Comfortably
          *  past DjiObstacleState's own re-read ladder (about 29 s), so the hold outlives the
          *  slowest honest read and ends soon after it gives up. */
@@ -440,7 +476,7 @@ class TAKPilot2GoHomeActivity : AppCompatActivity() {
      * Paints the storage row from what the CAMERA reported. Unknown is amber and is never
      * collapsed into "fine" — a blank or dashed row must not read as a working card.
      *
-     * This, [refreshBatteryRow] and [renderReadiness] once read the connection with a BARE
+     * This, [renderAirspace] and [renderReadiness] once read the connection with a BARE
      * `KeyManager.getValue(KeyConnection, false)`, while [updateStatus] wrapped its own SDK read
      * in `runCatching` — so the guarded call was protected and the three unguarded ones, on the
      * same 1.5s tick, could throw and kill the refresh loop outright. The whole readiness card
@@ -479,62 +515,70 @@ class TAKPilot2GoHomeActivity : AppCompatActivity() {
     private fun readReadinessState() {
         readStickMode()
 
+        // The SIGNAL LOSS line went from this card (design decision), to make room for
+        // the airspace box. Its value is in Pre-Flight Setup. No read of it here any more.
+
+        // The two altitude limits and the position, for the airspace lines. Reads only.
         KeyManager.getInstance().getValue(
-            KeyTools.createKey(FlightControllerKey.KeyFailsafeAction),
-            object : CommonCallbacks.CompletionCallbackWithParam<FailsafeAction> {
-                override fun onSuccess(value: FailsafeAction?) {
-                    aircraftFailsafeHere = value
-                    runOnUiThread { renderReadiness() }
+            KeyTools.createKey(FlightControllerKey.KeyHeightLimit),
+            object : CommonCallbacks.CompletionCallbackWithParam<Int> {
+                override fun onSuccess(value: Int?) {
+                    maxAltMHere = value
+                    runOnUiThread { renderAirspace(); renderReadiness() }
                 }
                 override fun onFailure(error: IDJIError) {}
             })
 
         KeyManager.getInstance().getValue(
-            KeyTools.createKey(GimbalKey.KeyPitchControlMaxSpeed, ComponentIndexType.LEFT_OR_MAIN),
+            KeyTools.createKey(FlightControllerKey.KeyGoHomeHeight),
             object : CommonCallbacks.CompletionCallbackWithParam<Int> {
                 override fun onSuccess(value: Int?) {
-                    aircraftPitchSpeedHere = value
-                    runOnUiThread { renderReadiness() }
+                    rthAltMHere = value
+                    runOnUiThread { renderAirspace(); renderReadiness() }
                 }
                 override fun onFailure(error: IDJIError) {}
             })
 
         KeyManager.getInstance().getValue(
-            KeyTools.createKey(FlightControllerKey.KeyLowBatteryWarningThreshold),
-            object : CommonCallbacks.CompletionCallbackWithParam<Int> {
-                override fun onSuccess(value: Int?) {
-                    warnPctHere = value
-                    runOnUiThread { refreshBatteryRow() }
+            KeyTools.createKey(FlightControllerKey.KeyAircraftLocation3D),
+            object : CommonCallbacks.CompletionCallbackWithParam<dji.sdk.keyvalue.value.common.LocationCoordinate3D> {
+                override fun onSuccess(value: dji.sdk.keyvalue.value.common.LocationCoordinate3D?) {
+                    positionHere = value
+                    runOnUiThread { renderAirspace() }
                 }
-                override fun onFailure(error: IDJIError) {}
-            })
-
-        KeyManager.getInstance().getValue(
-            KeyTools.createKey(FlightControllerKey.KeySeriousLowBatteryWarningThreshold),
-            object : CommonCallbacks.CompletionCallbackWithParam<Int> {
-                override fun onSuccess(value: Int?) {
-                    critPctHere = value
-                    runOnUiThread { refreshBatteryRow() }
+                override fun onFailure(error: IDJIError) {
+                    positionHere = null
+                    runOnUiThread { renderAirspace() }
                 }
-                override fun onFailure(error: IDJIError) {}
             })
     }
 
-    /** The battery row, from this screen's own read — falling back to whatever Pre-Flight
-     *  left behind, which is better than a dash when it happens to be there. */
-    private fun refreshBatteryRow() {
-        val warn = warnPctHere ?: FlightLimitsController.aircraftWarningPct
-        val crit = critPctHere ?: FlightLimitsController.aircraftCriticalPct
+    /**
+     * The two airspace lines: the FAA ceiling at the aircraft's
+     * position, and Max altitude and RTH altitude against it.
+     *
+     * The position is the aircraft's GPS position, read by this screen (the bridge does not
+     * run here). With no valid position the ceiling line says so, and no limit is green. The
+     * limits are the aircraft's own answers, read by this screen, or what Pre-Flight read.
+     * With no answer a dash shows: the saved Pre-Flight value is never shown in its place
+     * (design decision).
+     */
+    private fun renderAirspace() {
         val connected = DjiSdkBridge.isProductConnected
-        batteryLevels.text = when {
-            !connected -> ""
-            warn != null && crit != null -> "BATTERY: WARN $warn% \u00b7 CRIT $crit%"
-            else -> "BATTERY: \u2014"
+        val pos = positionHere?.takeIf { connected }?.takeIf {
+            val lat = it.latitude; val lon = it.longitude
+            lat.isFinite() && lon.isFinite() && Math.abs(lat) <= 90.0 && Math.abs(lon) <= 180.0 &&
+                // The SDK gives 0, 0 with no GPS fix.
+                !(Math.abs(lat) < 1e-6 && Math.abs(lon) < 1e-6)
         }
-        batteryLevels.setTextColor(ContextCompat.getColor(applicationContext,
-            if (connected && (warn == null || crit == null)) R.color.tp_state_unknown
-            else R.color.tp_text_secondary))
-        renderReadiness()
+        val (airspace, reason) = AirspaceCard.airspaceAt(this, pos?.latitude, pos?.longitude)
+        val maxAlt = com.taklite.airspace.CeilingBands.shownLimit(
+            (maxAltMHere ?: FlightLimitsController.aircraftMaxAltM)?.takeIf { connected }?.toDouble(),
+            FlightLimitsController.savedMaxAltitudeFt(this).trim().toIntOrNull())
+        val rth = com.taklite.airspace.CeilingBands.shownLimit(
+            (rthAltMHere ?: FlightLimitsController.aircraftRthAltM)?.takeIf { connected }?.toDouble(),
+            FlightLimitsController.savedRthAltitudeFt(this).trim().toIntOrNull())
+        AirspaceCard.render(faaCeiling, altLimits, airspace, reason, maxAlt, rth)
     }
 
     private fun readStickMode() {
@@ -591,16 +635,6 @@ class TAKPilot2GoHomeActivity : AppCompatActivity() {
             else -> R.color.tp_state_unknown
         }))
 
-        // Signal loss is the failsafe the aircraft will actually perform. This SDK exposes it,
-        // so the row states the real value.
-        val fs = aircraftFailsafeHere ?: FlightLimitsController.aircraftFailsafe
-        signalLoss.text = when {
-            !connected -> ""
-            fs != null -> "SIGNAL LOSS: " + fs.name.replace('_', ' ')
-            else -> "SIGNAL LOSS: \u2014"
-        }
-        signalLoss.setTextColor(if (fs == null) unknown else info)
-
         val stick = aircraftStickMode
         stickMode.text = when {
             !connected -> ""
@@ -613,15 +647,6 @@ class TAKPilot2GoHomeActivity : AppCompatActivity() {
             else -> "STICK MODE: \u2014"
         }
         stickMode.setTextColor(if (stick == null) unknown else info)
-
-        val pitch = aircraftPitchSpeedHere ?: ControlResponse.aircraftPitchSpeed
-        val mode = ControlResponse.Mode.values().firstOrNull { it.pitchSpeed == pitch }
-        controlResponse.text = when {
-            !connected -> ""
-            mode != null -> "CAMERA TILT SPEED: " + mode.label.uppercase()
-            else -> "CAMERA TILT SPEED: \u2014"
-        }
-        controlResponse.setTextColor(if (mode == null) unknown else info)
 
         // The hold: visible while any row is still waiting on the aircraft — BUT NOT FOR EVER.
         //
@@ -637,9 +662,10 @@ class TAKPilot2GoHomeActivity : AppCompatActivity() {
         if (!connected) connectedAtMs = 0L
         else if (connectedAtMs == 0L) connectedAtMs = android.os.SystemClock.elapsedRealtime()
 
-        val missing = avoid == null || fs == null || stick == null ||
-            mode == null || AircraftStorage.location == null ||
-            (warnPctHere ?: FlightLimitsController.aircraftWarningPct) == null
+        val missing = avoid == null || stick == null ||
+            AircraftStorage.location == null ||
+            (maxAltMHere ?: FlightLimitsController.aircraftMaxAltM) == null ||
+            (rthAltMHere ?: FlightLimitsController.aircraftRthAltM) == null
         val withinHold = connectedAtMs != 0L &&
             android.os.SystemClock.elapsedRealtime() - connectedAtMs < HOLD_TIMEOUT_MS
         val waiting = connected && missing && withinHold

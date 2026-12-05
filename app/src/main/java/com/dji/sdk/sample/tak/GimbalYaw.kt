@@ -15,8 +15,9 @@ import dji.v5.manager.KeyManager
 /**
  * THE GIMBAL'S YAW: centre it, and put back yaw settings an earlier test build left behind.
  *
- * [centre] turns the gimbal straight ahead (`KeyGimbalReset`, ONLY_YAW). A gimbal action, so it
- * is done on a pilot's press only, never on a timer.
+ * [centre] turns the gimbal straight ahead (`KeyGimbalReset`, ONLY_YAW) or puts its tilt level
+ * (ONLY_PITCH), as the aircraft's profile says. A gimbal action, so it is done on a pilot's
+ * press only, never on a timer.
  *
  * [restoreLeftOver] exists because earlier development builds tried to stop the M30's
  * right dial from panning: they set the gimbal's yaw speed to its minimum and asked for yaw
@@ -32,19 +33,27 @@ object GimbalYaw {
 
     private val MAIN = ComponentIndexType.LEFT_OR_MAIN
 
-    /** Yaw straight ahead. */
-    fun centre() {
+    /**
+     * The C2 button: the pan straight ahead, or the tilt level, as the aircraft's profile says
+     * ([com.dji.sdk.sample.tak.aircraft.GimbalCentre]).
+     */
+    fun centre(what: com.dji.sdk.sample.tak.aircraft.GimbalCentre =
+                   com.dji.sdk.sample.tak.aircraft.ActiveAircraft.profile.c2Centres) {
+        val type = when (what) {
+            com.dji.sdk.sample.tak.aircraft.GimbalCentre.PAN -> GimbalResetType.ONLY_YAW
+            com.dji.sdk.sample.tak.aircraft.GimbalCentre.TILT -> GimbalResetType.ONLY_PITCH
+        }
         runCatching {
             KeyManager.getInstance().performAction(
                 KeyTools.createKey(DJIGimbalKey.KeyGimbalReset, MAIN),
-                GimbalResetType.ONLY_YAW,
+                type,
                 object : CommonCallbacks.CompletionCallbackWithParam<EmptyMsg> {
-                    override fun onSuccess(t: EmptyMsg?) = AppLog.i(TAG, "yaw centred")
+                    override fun onSuccess(t: EmptyMsg?) = AppLog.i(TAG, "gimbal centred ($type)")
                     override fun onFailure(error: IDJIError) {
-                        AppLog.w(TAG, "yaw centre refused: ${error.description()}")
+                        AppLog.w(TAG, "gimbal centre ($type) refused: ${error.description()}")
                     }
                 })
-        }.onFailure { AppLog.w(TAG, "yaw centre threw: ${it.message}") }
+        }.onFailure { AppLog.w(TAG, "gimbal centre threw: ${it.message}") }
     }
 
     /** Puts back a yaw setting saved by an earlier test build, if there is one. */

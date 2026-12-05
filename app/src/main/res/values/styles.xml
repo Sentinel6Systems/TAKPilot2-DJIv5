@@ -470,4 +470,32 @@
         <item name="android:focusable">true</item>
     </style>
 
+
+    <!-- The Pre-Flight Calibration cards. One style for each repeated part of
+         a card, so the four cards cannot drift apart: the card's name, its numbered steps, and
+         the status line under the button. -->
+    <style name="calCardTitle">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:textColor">@color/tp_text_primary</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:paddingTop">14dp</item>
+        <item name="android:paddingBottom">2dp</item>
+    </style>
+    <style name="calSteps">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:paddingTop">6dp</item>
+        <item name="android:lineSpacingExtra">2dp</item>
+        <item name="android:textColor">@color/tp_text_secondary</item>
+        <item name="android:textSize">12sp</item>
+    </style>
+    <style name="calStatus">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:paddingTop">4dp</item>
+        <item name="android:textColor">@color/tp_text_secondary</item>
+        <item name="android:textSize">12sp</item>
+    </style>
 </resources>

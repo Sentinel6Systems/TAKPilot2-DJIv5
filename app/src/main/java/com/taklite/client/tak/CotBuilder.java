@@ -48,6 +48,13 @@ public class CotBuilder {
     // that is still wanted can be kept alive indefinitely from the markers list.
     private static final long MARKER_STALE_DURATION_MS = 72 * 60 * 60 * 1000L; // 72 hours
 
+    /**
+     * How long a placed marker stays on a receiver after it was sent, in milliseconds. An
+     * application removes its own dropped markers from its own map after the same time, so
+     * that the pilot and the team see the same markers (design decision).
+     */
+    public static long markerStaleDurationMs() { return MARKER_STALE_DURATION_MS; }
+
     // Sensor point of interest — the ground point the drone camera is looking at.
     //
     // ⚠ THE STALE TIME IS THE ONLY THING THIS APPLICATION DOES TO MAKE THE SPI GO AWAY, AND

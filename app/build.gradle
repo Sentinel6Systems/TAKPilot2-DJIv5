@@ -24,6 +24,20 @@ if (djiKeyFile.exists()) {
     }
 }
 
+// THE AIRDATA APPLICATION KEY. A secret: it comes from app/airdata.properties,
+// which is in .gitignore. A build with no file, or with an empty value, has an empty key, and
+// the AirData upload is then not in the build. Never put the key in a tracked file, in a
+// commit message or in a log line. The form of the file is in airdata.properties.example.
+def airdataAppKey = ''
+def airdataKeyFile = file('airdata.properties')
+if (airdataKeyFile.exists()) {
+    def p = new Properties()
+    airdataKeyFile.withInputStream { p.load(it) }
+    if (p['AIRDATA_APP_KEY']) {
+        airdataAppKey = p['AIRDATA_APP_KEY'].trim()
+    }
+}
+
 android {
     // The namespace is the DJI sample's package root, which the sources keep. The app
     // identity is the applicationId below, not the namespace.
@@ -37,10 +51,12 @@ android {
         minSdkVersion Integer.parseInt(project.ANDROID_MIN_SDK_VERSION)
         targetSdkVersion Integer.parseInt(project.ANDROID_TARGET_SDK_VERSION)
         // Bump versionCode on every build that goes on a device; tools/install.sh does it.
-        versionCode 245
-        versionName "2.6.4"
+        versionCode 267
+        versionName "2.7.0"
         buildConfigField "String", "BUILD_TIME",
                 "\"${new Date().format('yyyy-MM-dd HH:mm', TimeZone.getTimeZone('UTC'))} UTC\""
+        // Empty when app/airdata.properties is not there. See the note at the top of this file.
+        buildConfigField "String", "AIRDATA_APP_KEY", "\"${airdataAppKey}\""
         manifestPlaceholders["API_KEY"] = djiApiKey
         ndk {
             //noinspection ChromeOsAbiSupport

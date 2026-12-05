@@ -39,7 +39,7 @@ import com.taklite.util.AppLog
  *
  * ## Fed, never subscribed
  *
- * Same contract as [FlightPathLogger]. [onState] is called from the `FlightControllerState`
+ * Same contract as the flight log (`FlightLog`): fed, not subscribed. [onState] is called from the `FlightControllerState`
  * callback [DroneTakBridge] already owns; the SDK slot holds one client. Nothing here touches
  * the SDK.
  */
@@ -108,16 +108,6 @@ object FlightWarnings {
     private var active: Set<Warning> = emptySet()
     private var faultText: String = ""
     /**
-     * The last NON-EMPTY fault text.
-     *
-     * Needed because [AIRCRAFT_FAULT] can keep the banner through its hold after the fault has
-     * already cleared, and reading the live (now empty) text at that moment replaced the
-     * aircraft's own words with a placeholder — the banner said "Compass error" and then
-     * silently became "aircraft fault" while the pilot was reading it. The hold exists so text
-     * does not move under the reader, so the text it holds has to be the text it showed.
-     */
-    private var lastFaultText: String = ""
-    /**
      * The same faults as [faultText], still separate, WORST FIRST as the bridge ordered them.
      *
      * The banner shows one warning and counts the rest. Joining every
@@ -127,6 +117,15 @@ object FlightWarnings {
      * banner print the worst fault and add the others to the "+N".
      */
     private var faultList: List<String> = emptyList()
+    /**
+     * The last NON-EMPTY fault list.
+     *
+     * Needed because [AIRCRAFT_FAULT] can keep the banner through its hold after the fault has
+     * already cleared, and reading the live (now empty) text at that moment replaced the
+     * aircraft's own words with a placeholder — the banner said "Compass error" and then
+     * silently became "aircraft fault" while the pilot was reading it. The hold exists so text
+     * does not move under the reader, so the text it holds has to be the text it showed.
+     */
     private var lastFaultList: List<String> = emptyList()
     private var shown: Warning? = null
     private var shownAtMs = 0L
@@ -193,7 +192,7 @@ object FlightWarnings {
             if (text == faultText) return
             faultText = text
             faultList = items
-            if (text.isNotEmpty()) { lastFaultText = text; lastFaultList = items }
+            if (text.isNotEmpty()) lastFaultList = items
             val next = if (text.isEmpty()) active - Warning.AIRCRAFT_FAULT
                        else active + Warning.AIRCRAFT_FAULT
             logTransitions(next)
@@ -336,10 +335,23 @@ object FlightWarnings {
 
     /**
      * The fault list the banner is entitled to right now: the live one while the fault stands,
-     * the last real one while it rides out its hold. Same rule as [lastFaultText] — the text
+     * the last real one while it rides out its hold. Same rule as [lastFaultList] — the text
      * must not change under a reader mid-hold.
      */
     private fun heldFaults(): List<String> = faultList.ifEmpty { lastFaultList }
+
+    /**
+     * The warnings that are active now, for the flight log's `app_Warning` column. The log
+     * writes each on the row where it turns active. Each fault of the aircraft is its own
+     * entry, thus a second fault is logged when it starts. `DEBUG LOG ON` is not a warning of
+     * the aircraft and is not in this list.
+     */
+    fun activeLabels(): List<String> = synchronized(lock) {
+        active.flatMap { w ->
+            if (w == Warning.AIRCRAFT_FAULT) heldFaults().ifEmpty { listOf(labelOf(w)) }
+            else listOf(w.label)
+        }
+    }
 
     private fun labelOf(w: Warning): String =
         if (w == Warning.AIRCRAFT_FAULT) {
@@ -427,7 +439,6 @@ object FlightWarnings {
             }
             active = emptySet()
             faultText = ""
-            lastFaultText = ""
             // The lists clear with the text they came from. Leaving them would carry the last
             // flight's faults into the new one through heldFaults(), which is the exact thing
             // this function exists to prevent.

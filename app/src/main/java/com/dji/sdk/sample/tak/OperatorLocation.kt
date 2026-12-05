@@ -67,10 +67,19 @@ object OperatorLocation {
     /** Most recent fix from either provider, or null if there has not been one. */
     val latest: Location? get() = latestFix
 
+    /**
+     * Most recent fix from the GPS provider ONLY, or null. For the home point, which must
+     * never come from the network provider — see HomePointPolicy. [latest] stays as it is: for
+     * the pilot's TAK marker a coarse position now is still worth more than none.
+     */
+    @Volatile private var latestGpsFix: Location? = null
+    val latestGps: Location? get() = latestGpsFix
+
     private val listener = object : LocationListener {
         override fun onLocationChanged(location: Location) {
             val prev = latestFix
             latestFix = location
+            if (location.provider == LocationManager.GPS_PROVIDER) latestGpsFix = location
             // First fix only — after that this would be one line every two seconds for the
             // whole flight, and the position is already in every outgoing message.
             if (prev == null) {
@@ -143,6 +152,7 @@ object OperatorLocation {
         // not republish where the pilot USED to be. The next start() re-seeds from the system
         // cache, and its age gate decides whether this session's last fix is still usable.
         latestFix = null
+        latestGpsFix = null
         AppLog.i(TAG, "controller position updates stopped")
     }
 }

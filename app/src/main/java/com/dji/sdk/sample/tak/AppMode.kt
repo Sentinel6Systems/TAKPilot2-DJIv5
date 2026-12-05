@@ -39,11 +39,11 @@ enum class AppMode(
      */
     val label: String,
 ) {
-    /** The two-account build: two TAK accounts, two video servers, Emergency Broadcast. On screen,
+    /** The two-account build: two TAK accounts, two video servers, Broadcast Override. On screen,
      *  "Elevated". */
     ENHANCED("Elevated"),
 
-    /** One TAK account, one video server, no Emergency Broadcast. */
+    /** One TAK account, one video server, no Broadcast Override. */
     BASIC("Basic");
 
     companion object {
@@ -85,7 +85,7 @@ enum class AppMode(
         fun secondVideoServerAllowed(prefs: SharedPreferences): Boolean = of(prefs) == ENHANCED
 
         /**
-         * May Emergency Broadcast be started?
+         * May Broadcast Override be started?
          *
          * It exists to push the video past the split for 15 minutes. With one account every
          * active channel already has the link, thus in BASIC the control would change nothing.
@@ -228,7 +228,7 @@ enum class AppMode(
                 // ⚠ The three lock keys; the battery lock is aircraft_config_locked.
                 anySectionLocked = AppModeTransition.LOCK_KEYS.any { prefs.getBoolean(it, false) },
                 secondVideoServerInUse = secondVideoServerInUse(prefs),
-                elevatedLoggedOut = prefs.getBoolean("chb_logged_out", false),
+                elevatedLoggedOut = prefs.getBoolean(TakAutoConnect.KEY_CHB_LOGGED_OUT, false),
             )
             if (of(prefs) == BASIC) AppModeTransition.enforceBasicInvariants(prefs)
             else VideoServersPanel.mirrorActiveSlot(prefs)

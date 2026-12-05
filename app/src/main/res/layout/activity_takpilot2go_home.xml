@@ -357,25 +357,6 @@
                 android:layout_marginTop="2dp" />
             <TextView android:id="@+id/homeSdk" style="@style/homeCardSub"
                 android:text="MSDK —" android:layout_gravity="center_horizontal" />
-            <!-- The two battery levels READ BACK FROM THE AIRCRAFT, not the saved
-                 preference. They decide how long this flight can last, which is a pre-flight
-                 decision, and reading the aircraft's own values is the only way to catch an
-                 Apply that silently did not take. On some airframes they cannot be changed at all
-                 — it warns at 20% and lands at 10% whatever Pre-Flight says — so this line is
-                 the pilot's only statement of what will actually happen.
-
-                 THIS IS THE ONE STATUS FIELD THE PHONE KEEPS beyond the first five.
-
-                 ⚠ AN OLDER NOTE HERE SAID THESE ROWS "DO NOT FIT THIS CARD ON A 411dp SCREEN"
-                 AND THAT ABOUT 16dp OF SLACK REMAINED. That was measured on a phone, and this
-                 build has ONE target — the RC Plus 2, 768x480dp landscape. Measured from a
-                 screenshot of this very card: the empty band between the last
-                 readout and TAP TO ENTER is 165dp, room for about nine rows. The premise was
-                 inherited, not checked.
-                 Measure before trusting a height claim in this file. -->
-            <TextView android:id="@+id/homeBatteryLevels" style="@style/homeCardSub"
-                android:text="" android:layout_gravity="center_horizontal"
-                android:layout_marginTop="2dp" android:textStyle="bold" />
 
             <!-- WHERE THE CAMERA WILL WRITE. Red means no recording will happen — the target
                  is internal memory, or the card is missing, full or unusable. See
@@ -391,17 +372,13 @@
                 android:text="" android:layout_gravity="center_horizontal"
                 android:layout_marginTop="2dp" />
 
-            <TextView android:id="@+id/homeSignalLoss" style="@style/homeCardSub"
-                android:text="" android:layout_gravity="center_horizontal"
-                android:layout_marginTop="2dp" />
+            <!-- The SIGNAL LOSS line was here. It was removed to make room
+                 for the airspace box on this narrow card. The value is in Pre-Flight Setup. -->
 
             <TextView android:id="@+id/homeStickMode" style="@style/homeCardSub"
                 android:text="" android:layout_gravity="center_horizontal"
                 android:layout_marginTop="2dp" />
 
-            <TextView android:id="@+id/homeControlResponse" style="@style/homeCardSub"
-                android:text="" android:layout_gravity="center_horizontal"
-                android:layout_marginTop="2dp" />
 
             <!-- Shown while the aircraft has not finished reporting. It is a HOLD, not a
                  spinner: a pilot who reads a half-arrived card can act on a value that is
@@ -415,6 +392,32 @@
         <!-- Spacer pushes the tap hint to the bottom -->
         <View android:layout_width="0dp" android:layout_height="0dp"
             android:layout_weight="1" />
+
+        <!-- THE AIRSPACE BOX (design decision), AT THE BOTTOM OF THE
+             CARD, directly above the tap hint. Line 1: the airspace at the aircraft's
+             position. Line 2: Max altitude and RTH altitude as the AIRCRAFT reports them; a
+             dash when it did not. AirspaceCard paints both and gives the border the colour of
+             line 1. Always shown, so that the card does not move when the aircraft connects. -->
+        <LinearLayout android:id="@+id/homeAirspaceBox"
+            android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:layout_gravity="center_horizontal"
+            android:layout_marginTop="@dimen/home_airspace_margin_top" android:layout_marginBottom="@dimen/home_airspace_margin_bottom"
+            android:orientation="vertical" android:gravity="center_horizontal"
+            android:background="@drawable/bg_airspace_block"
+            android:paddingStart="@dimen/home_airspace_pad_h" android:paddingEnd="@dimen/home_airspace_pad_h"
+            android:paddingTop="@dimen/home_airspace_pad_v" android:paddingBottom="@dimen/home_airspace_pad_v">
+            <!-- gravity center: a text of two lines (a long sentence, or the label on its
+                 own line on a narrow card) is centred, not at the left. -->
+            <TextView android:id="@+id/homeFaaCeiling" style="@style/homeCardSub"
+                android:text="" android:gravity="center" android:textAlignment="center"
+                android:includeFontPadding="false"
+                android:textSize="@dimen/home_airspace_text_size" android:textStyle="bold" />
+            <TextView android:id="@+id/homeAltLimits" style="@style/homeCardSub"
+                android:text="" android:layout_marginTop="2dp"
+                android:gravity="center" android:textAlignment="center"
+                android:includeFontPadding="false"
+                android:textSize="@dimen/home_airspace_text_size" android:textStyle="bold" />
+        </LinearLayout>
 
         <TextView
             android:layout_width="wrap_content"

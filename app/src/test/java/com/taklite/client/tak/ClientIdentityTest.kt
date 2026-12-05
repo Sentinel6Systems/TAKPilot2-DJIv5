@@ -12,14 +12,12 @@ import java.io.File
  * ⚠ **THE BUG THIS EXISTS FOR WAS AN UNCALLED METHOD, NOT A WRONG VALUE.** Every constant was
  * correct; [TakManager.setClientIdentity] was simply never called, so every installation
  * reported itself as the shared core's placeholder `TAK Lite 1.0` with
- * `Unknown Device (<callsign>)`. Found on the server months after the placeholders were
- * written.
+ * `Unknown Device (<callsign>)`.
  *
  * A test over the constants cannot catch that — they were never wrong. The only thing that
  * can is a check that the CALL EXISTS, which is why this reads the Application source. It is
- * blunt on purpose: the alternative is Robolectric for one assertion, and this file has five
- * prior uncalled-initialiser incidents behind it (`AppLog`, `FlightPathLogger`,
- * `TakDropMarkers`, `TakMissionManager`, `UasfmIndex`) to justify a blunt guard.
+ * blunt on purpose: the alternative is Robolectric for one assertion, and an initialiser that
+ * is never called fails silently.
  */
 class ClientIdentityTest {
 

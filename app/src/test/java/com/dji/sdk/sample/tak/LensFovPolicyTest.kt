@@ -86,4 +86,28 @@ class LensFovPolicyTest {
         assertEquals(Pair(1.8, 0.5), lensPointingOffset(CameraLens.IR, 1.8, 0.5))
         assertEquals(Pair(0.0, 0.0), lensPointingOffset(CameraLens.EO, 1.8, 0.5))
     }
+
+    @Test
+    fun `the gimbal pitch scale explains five sample pitches`() {
+        // Measured in flight: reported gimbal pitch, and the elevation of the target.
+        val shots = listOf(-18.2 to -18.6, -44.5 to -45.7, -43.6 to -44.9, -55.2 to -56.7,
+            -42.3 to -43.4)
+        for ((reported, target) in shots) {
+            assertEquals(target, correctedPitch(reported, 1.027, 0.0), 0.2)
+        }
+        // 1.0 and a value that is not a scale change nothing; the offset is added after.
+        assertEquals(-30.0, correctedPitch(-30.0, 1.0, 0.0), 0.0)
+        assertEquals(-30.0, correctedPitch(-30.0, Double.NaN, 0.0), 0.0)
+        assertEquals(-31.3, correctedPitch(-30.0, 1.027, -0.5), 0.05)
+    }
+
+    @Test
+    fun `the corrected pitch never goes past straight down`() {
+        // Matrice 4, camera at 88 and 90 deg down: 90.4 and 92.4 without the limit.
+        assertEquals(-90.0, correctedPitch(-88.0, 1.027, 0.0), 0.0)
+        assertEquals(-90.0, correctedPitch(-90.0, 1.027, -0.8), 0.0)
+        // Just before the limit the scale still applies.
+        assertEquals(-87.3, correctedPitch(-85.0, 1.027, 0.0), 0.05)
+        assertEquals(90.0, correctedPitch(89.5, 1.027, 0.0), 0.0)
+    }
 }

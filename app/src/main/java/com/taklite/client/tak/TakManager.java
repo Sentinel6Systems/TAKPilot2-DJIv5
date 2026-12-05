@@ -22,7 +22,9 @@ public class TakManager implements TakClient.TakClientListener {
 
     private static TakManager instance;
 
-    private TakClient client;
+    // Volatile: set on the connect/disconnect caller's thread and the socket thread, read on the
+    // bridge thread before each send (as videoClient and videoConnected below).
+    private volatile TakClient client;
     private String uid;
     private String callsign;
     // Host + cert material retained from connect(), reused by the HTTPS Mission API client.
@@ -33,7 +35,7 @@ public class TakManager implements TakClient.TakClientListener {
     private String clientCertPassword;
     private String team;
     private String role;
-    private boolean connected = false;
+    private volatile boolean connected = false;
     private double lastLat = 0;
     private double lastLon = 0;
     private boolean initialPliSent = false;
@@ -78,7 +80,7 @@ public class TakManager implements TakClient.TakClientListener {
      *  — a removal on purpose — sets it false again. */
     private volatile boolean splitConfigured = false;
 
-    // ---- Emergency Broadcast override ----
+    // ---- Broadcast Override override ----
     // A pilot-operated, time-limited override that makes EVERY connection carry video, bypassing
     // the split above for a bounded window. See TakManager.videoFor() for the one place this
     // takes effect. It exists because withholding video from the wider audience could cost
@@ -151,7 +153,7 @@ public class TakManager implements TakClient.TakClientListener {
     }
 
     /**
-     * Told when the Emergency Broadcast override starts, renews or ends.
+     * Told when the Broadcast Override override starts, renews or ends.
      *
      * {@code reason} is one of {@code "started"}, {@code "renewed"}, {@code "cancelled"},
      * {@code "expired"} or {@code "reset-on-reconnect"}. {@code active} is true for the first
@@ -180,7 +182,7 @@ public class TakManager implements TakClient.TakClientListener {
             synchronized (emergencyListeners) {
                 for (EmergencyBroadcastListener l : emergencyListeners) {
                     try { l.onEmergencyBroadcastChanged(active, expiresAt, reason); }
-                    catch (Exception e) { AppLog.w(TAG, "emergency broadcast listener failed: " + e.getMessage()); }
+                    catch (Exception e) { AppLog.w(TAG, "broadcast override listener failed: " + e.getMessage()); }
                 }
             }
         });
@@ -279,7 +281,28 @@ public class TakManager implements TakClient.TakClientListener {
         this.trustStorePassword = trustStorePassword;
         this.clientCertPath = clientCertPath;
         this.clientCertPassword = clientCertPassword;
-        client = new TakClient(address, port, trustStorePath, trustStorePassword, clientCertPath, clientCertPassword, this);
+        // Each client answers only for ITSELF, as the Elevated client does. A client
+        // stopped while it still connected can report later; its onConnected wrote connected =
+        // true over a replacement that was not up, and its onDisconnected wrote false over one
+        // that was. With no replacement (a log out) its onDisconnected still goes through, so
+        // the screens hear that TAK is down.
+        final TakClient[] self = new TakClient[1];
+        client = new TakClient(address, port, trustStorePath, trustStorePassword, clientCertPath,
+                clientCertPassword, new TakClient.TakClientListener() {
+                    @Override public void onConnected() {
+                        if (client != self[0]) return;   // a replaced client: ignore
+                        TakManager.this.onConnected();
+                    }
+                    @Override public void onDisconnected() {
+                        TakClient now = client;
+                        if (now != null && now != self[0]) return;   // replaced: ignore
+                        TakManager.this.onDisconnected();
+                    }
+                    @Override public void onCotReceived(String xml) {
+                        TakManager.this.onCotReceived(xml);
+                    }
+                });
+        self[0] = client;
         client.start();
         mainHandler.postDelayed(staleCheckRunnable, STALE_CHECK_INTERVAL_MS);
     }
@@ -421,7 +444,7 @@ public class TakManager implements TakClient.TakClientListener {
      *             cannot silently invert the sense of an existing boolean parameter.
      * @param splitConfigured whether a video channel has ever been configured in this process
      *                        ({@link #isVideoChannelConfigured()}).
-     * @param emergencyActive whether the Emergency Broadcast override is active RIGHT NOW.
+     * @param emergencyActive whether the Broadcast Override override is active RIGHT NOW.
      * @param url the video URL this message would carry if nothing restricted it.
      * @return {@code url} if this path should carry it, else {@code null}.
      */
@@ -434,7 +457,7 @@ public class TakManager implements TakClient.TakClientListener {
     }
 
     /**
-     * Starts the Emergency Broadcast override, or — if one is already running — RENEWS it: the
+     * Starts the Broadcast Override override, or — if one is already running — RENEWS it: the
      * clock goes back to the full {@link #EMERGENCY_BROADCAST_MS} (design decision). See
      * the class-level note above that constant for what the override is for. Safe to call
      * whether or not the video channel is configured, though the UI should only expose the
@@ -448,7 +471,7 @@ public class TakManager implements TakClient.TakClientListener {
         if (emergencyExpireRunnable != null) mainHandler.removeCallbacks(emergencyExpireRunnable);
         emergencyExpireRunnable = () -> endEmergencyBroadcast("expired");
         mainHandler.postDelayed(emergencyExpireRunnable, EMERGENCY_BROADCAST_MS);
-        AppLog.i(TAG, "Emergency Broadcast " + (renew ? "RENEWED" : "STARTED")
+        AppLog.i(TAG, "Broadcast Override " + (renew ? "RENEWED" : "STARTED")
                 + " — video on every connection until " + emergencyExpiresAtEpochMs);
         notifyEmergencyBroadcastChanged(true, renew ? "renewed" : "started");
     }
@@ -483,7 +506,7 @@ public class TakManager implements TakClient.TakClientListener {
     }
 
     /**
-     * The one place that clears Emergency Broadcast state, whatever ended it — a manual cancel,
+     * The one place that clears Broadcast Override state, whatever ended it — a manual cancel,
      * the timer firing, or a reconnect that must not inherit it. A no-op when already inactive,
      * so {@link #connect}/{@link #disconnect}/{@link #connectVideoChannel} can call this
      * unconditionally without checking state first.
@@ -496,7 +519,7 @@ public class TakManager implements TakClient.TakClientListener {
             mainHandler.removeCallbacks(emergencyExpireRunnable);
             emergencyExpireRunnable = null;
         }
-        AppLog.i(TAG, "Emergency Broadcast ENDED (" + reason + ")");
+        AppLog.i(TAG, "Broadcast Override ENDED (" + reason + ")");
         notifyEmergencyBroadcastChanged(false, reason);
     }
 
@@ -747,7 +770,7 @@ public class TakManager implements TakClient.TakClientListener {
         // Built for cert A only: the pilot report never goes on cert B (see elevatedCarries).
         // With the split configured, videoFor gives A no video, thus the pilot marker carries
         // none; a tree that passes a url here advertises it only with the split off or during
-        // an Emergency Broadcast.
+        // a Broadcast Override.
         String urlA = videoFor("A", splitConfigured, emergency, videoUrl);
         String xml;
         String where;

@@ -176,7 +176,7 @@
                 android:textColor="@color/tp_text_caption" android:textSize="11sp" />
 
             <!-- "Export Log" was removed from here.
-                 Every log is already written to Downloads/TAKPilot2 Logs as it is produced, so
+                 Every log is already written to Downloads/TAKPilot2/debugLog as it is produced, so
                  the button offered a second route to a file the pilot already has. -->
             <Button
                 android:id="@+id/debugClearButton"
@@ -205,7 +205,7 @@
         <TextView
             style="@style/homeCardSub"
             android:layout_marginTop="4dp"
-            android:text="Also archived to Downloads/TAKPilot2 Logs" />
+            android:text="Also archived to Downloads/TAKPilot2/debugLog" />
 
     </LinearLayout>
     </ScrollView>

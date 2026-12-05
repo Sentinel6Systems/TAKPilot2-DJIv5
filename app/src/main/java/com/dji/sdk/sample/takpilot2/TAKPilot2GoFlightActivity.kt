@@ -29,7 +29,6 @@ import com.dji.sdk.sample.tak.SpeakerTalk
 import com.dji.sdk.sample.tak.VisionAssist
 import dji.sdk.keyvalue.value.flightassistant.VisionAssistDirection
 import dji.v5.manager.aircraft.megaphone.MegaphoneStatus
-import dji.v5.manager.aircraft.megaphone.PlayMode
 import com.dji.sdk.sample.tak.CameraSlantPoint
 import com.dji.sdk.sample.tak.FlightLimitsController
 import com.dji.sdk.sample.tak.ZoomLadder
@@ -305,8 +304,25 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
     private var lastHomeLineHomeLat: Double? = null
     private var lastHomeLineHomeLon: Double? = null
     private var lastOverlayText: String? = null
+    /** The RTH button's last icon, so the HUD tick sets it only when it changes. 0 = none yet. */
+    private var lastRthIcon = 0
 
     private val handler = Handler(Looper.getMainLooper())
+
+    // The camera keys this screen reads and writes, built once instead of at every call site
+    // (the zoom one used to be built on every C4 dial notch). Lazy, so nothing touches the SDK
+    // before the screen uses it.
+    private val zoomRatioKey by lazy {
+        KeyTools.createCameraKey(
+            CameraKey.KeyCameraZoomRatios, MAIN_CAM, CameraLensType.CAMERA_LENS_ZOOM)
+    }
+    private val streamSourceKey by lazy {
+        KeyTools.createKey(CameraKey.KeyCameraVideoStreamSource, MAIN_CAM)
+    }
+    private val thermalPaletteKey by lazy {
+        KeyTools.createCameraKey(
+            CameraKey.KeyThermalPalette, MAIN_CAM, CameraLensType.CAMERA_LENS_THERMAL)
+    }
     private val refresh = object : Runnable {
         override fun run() {
             updateHud()
@@ -321,7 +337,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
     private val hideNotice = Runnable { fpvNotice.visibility = View.GONE }
 
     /**
-     * Told by [TakManager] whenever the Emergency Broadcast override starts, renews or ends.
+     * Told by [TakManager] whenever a Broadcast Override starts, renews or ends.
      * This screen only PAINTS. The flight-record line belongs to
      * [com.dji.sdk.sample.tak.EmergencyBroadcastPolicy], installed at application start so it
      * runs whichever screen is open, or none.
@@ -369,9 +385,9 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
         // It is read on the HUD tick, so it follows the stream rather than the button press.
         val streaming = VideoStreamerHolder.isRunning
         emergencyBroadcastBanner.text = if (streaming) {
-            "EMERGENCY BROADCAST — video on all channels — ${remainingText(expiresAtEpochMs)}"
+            "BROADCAST OVERRIDE — Video on All Channels — ${remainingText(expiresAtEpochMs)}"
         } else {
-            "EMERGENCY BROADCAST — NO VIDEO STREAM — ${remainingText(expiresAtEpochMs)}"
+            "BROADCAST OVERRIDE — NO VIDEO STREAM — ${remainingText(expiresAtEpochMs)}"
         }
         emergencyBroadcastBanner.setTextColor(ContextCompat.getColor(applicationContext,
             if (streaming) R.color.tp_state_emergency else R.color.tp_state_caution))
@@ -385,7 +401,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
     }
 
     /**
-     * The Emergency Broadcast rows of the LIVE long-press menu. Shown only when an Elevated
+     * The Broadcast Override rows of the LIVE long-press menu. Shown only when an Elevated
      * account (video channel) is configured — with no split there is nothing to override. No
      * confirm step (design decision): the long-press and a button that says what it does
      * are the friction. While one runs, the flight-screen notice is the control (tap renews,
@@ -406,18 +422,18 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
         val stop = view.findViewById<android.widget.Button>(R.id.videoEmergencyStopButton)
         val active = tm.isEmergencyBroadcastActive
         caption.text = if (active) {
-            "Emergency Broadcast is running — ${remainingText(tm.emergencyBroadcastExpiresAtEpochMs())} left."
+            "Broadcast Override is running — ${remainingText(tm.emergencyBroadcastExpiresAtEpochMs())} left."
         } else {
-            "Emergency Broadcast: every channel gets the aircraft's video link for 15 minutes. " +
+            "Broadcast Override: every channel gets the aircraft's video link for 15 minutes. " +
                 "It starts the video stream if it is not running. The aircraft marker carries " +
                 "the link, so the aircraft must be reporting its position."
         }
-        start.text = if (active) "Renew for 15 min" else "Start Emergency Broadcast (15 min)"
+        start.text = if (active) "Renew for 15 min" else "Start Broadcast Override (15 min)"
         caption.visibility = View.VISIBLE
         start.visibility = View.VISIBLE
         stop.visibility = if (active) View.VISIBLE else View.GONE
         start.setOnClickListener {
-            AppLog.i(TAG, "LIVE menu: Emergency Broadcast ${if (active) "renew" else "start"}")
+            AppLog.i(TAG, "LIVE menu: Broadcast Override ${if (active) "renew" else "start"}")
             // ⚠ A BROADCAST WITHOUT A STREAM ADVERTISES NOTHING. The
             // override decides which connections may carry the video url; with nothing
             // streaming there is no url to carry, so every channel got exactly what it had
@@ -436,7 +452,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
             dialog.dismiss()
         }
         stop.setOnClickListener {
-            AppLog.i(TAG, "LIVE menu: Emergency Broadcast stop")
+            AppLog.i(TAG, "LIVE menu: Broadcast Override stop")
             tm.cancelEmergencyBroadcast()
             dialog.dismiss()
         }
@@ -445,6 +461,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         Mapbox.getInstance(applicationContext)
         super.onCreate(savedInstanceState)
+        liveInstances++
 
         // OOM-restart guard. If the app is killed for memory in flight, Android restores the task
         // and recreates THIS activity directly — into a cold process where the DJI SDK was never
@@ -603,9 +620,9 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
         }
         // THE M30's C4 DIAL — see onC4Zoom. Never reports on the Matrice 4's controller.
         com.dji.sdk.sample.tak.RcButtons.onC4Dial = { n -> runOnUiThread { onC4Zoom(n) } }
-        // C2 CENTRES THE GIMBAL PAN, on every aircraft (design decision) — DJI
-        // Pilot 2's own C2 setting on the M30, which the firmware does not carry out for
-        // another application.
+        // C2 CENTRES THE GIMBAL (design decision) — DJI Pilot 2's own C2 setting
+        // on the M30, which the firmware does not carry out for another application. The pan
+        // on the M30 series, the tilt on the Matrice 4 series: AircraftProfile.c2Centres.
         com.dji.sdk.sample.tak.RcButtons.onC2 = { com.dji.sdk.sample.tak.GimbalYaw.centre() }
         // The right shoulder's shutter, through its MSDK key — see RcButtons.onShutter for why
         // the Android key cannot be used. Stays in stills afterwards (by design): the
@@ -624,6 +641,23 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
         toolbarSignalText = findViewById(R.id.toolbarSignalText)
 
         emergencyBroadcastBanner = findViewById(R.id.flightEmergencyBroadcastBanner)
+        // The notice is a control: no view that is later in the layout can be above it and
+        // take its touch (without this a tap and a touch-and-hold did nothing).
+        emergencyBroadcastBanner.bringToFront()
+        // THE NOTICE STARTS AT THE END OF THE STATUS CAPSULE, MEASURED, not at a fixed margin
+        // (with a fixed margin it was 22 px over the capsule on the Matrice 4TD). The
+        // capsule's width changes with the aircraft (a second battery gauge on the M30
+        // series) and with its text, thus the margin follows the capsule each time it is
+        // laid out. The margin in the layout file is the value before the first layout only.
+        val noticeGapPx = resources.getDimensionPixelSize(R.dimen.flight_emergency_notice_gap)
+        findViewById<View>(R.id.flightToolbarStatus).addOnLayoutChangeListener {
+                _, _, _, right, _, _, _, _, _ ->
+            val lp = emergencyBroadcastBanner.layoutParams as android.widget.FrameLayout.LayoutParams
+            if (lp.marginStart != right + noticeGapPx) {
+                lp.marginStart = right + noticeGapPx
+                emergencyBroadcastBanner.layoutParams = lp
+            }
+        }
         // The running notice IS the control while a broadcast runs: a tap
         // adds 15 minutes, a touch-and-hold stops it. STARTING one is in the LIVE long-press
         // menu — see wireEmergencyBroadcastRow — and nothing for it sits in the actions column
@@ -638,14 +672,14 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
             // state.
             val tm = TakManager.getInstance()
             if (!AppMode.emergencyBroadcastAllowed(modePrefs()) || !tm.isEmergencyBroadcastActive) {
-                AppLog.i(TAG, "tap: Emergency Broadcast notice — nothing running, not started")
+                AppLog.i(TAG, "tap: Broadcast Override notice — nothing running, not started")
                 return@setOnClickListener
             }
-            AppLog.i(TAG, "tap: Emergency Broadcast notice — renew")
+            AppLog.i(TAG, "tap: Broadcast Override notice — renew")
             tm.startOrRenewEmergencyBroadcast()
         }
         emergencyBroadcastBanner.setOnLongClickListener {
-            AppLog.i(TAG, "touch-and-hold: Emergency Broadcast notice — stop")
+            AppLog.i(TAG, "touch-and-hold: Broadcast Override notice — stop")
             TakManager.getInstance().cancelEmergencyBroadcast()
             true
         }
@@ -709,11 +743,11 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
 
         // WIDE/NEAR. Persisted, unlike the double-tap expansion: this is a standing preference
         // about how much ground the pilot wants to see, not a momentary look.
-        mapWide = getSharedPreferences("takpilot2_tak", MODE_PRIVATE).getBoolean(KEY_MAP_WIDE, false)
+        mapWide = getSharedPreferences(com.dji.sdk.sample.tak.TakConnectActivity.PREFS, MODE_PRIVATE).getBoolean(KEY_MAP_WIDE, false)
         mapZoomButton = findViewById(R.id.flightMapZoomButton)
         mapZoomButton.setOnClickListener {
             mapWide = !mapWide
-            getSharedPreferences("takpilot2_tak", MODE_PRIVATE).edit()
+            getSharedPreferences(com.dji.sdk.sample.tak.TakConnectActivity.PREFS, MODE_PRIVATE).edit()
                 .putBoolean(KEY_MAP_WIDE, mapWide).apply()
             AppLog.v(TAG, "tap: mini-map zoom -> ${if (mapWide) "WIDE" else "NEAR"}")
             applyMapZoom()
@@ -825,7 +859,8 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
 
                 // Inbound TAK contacts/markers. Added here, before the aircraft and home
                 // layers, so other operators' symbols always render UNDER our own aircraft
-                // arrow and home pin — MapLibre draws layers in insertion order.
+                // arrow and home pin — MapLibre draws layers in insertion order. The aircraft
+                // arrow is the top layer: see the home layer below.
                 //
                 // ⚠ install() FIRST. It is what registers the TakManager listener and loads
                 // the saved store; onMapReady alone is a canvas with nobody painting on it.
@@ -861,7 +896,12 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
                     iconIgnorePlacement(true),
                     visibility(Property.NONE),
                 )
-                style.addLayer(hLayer)
+                // THE AIRCRAFT IS ALWAYS THE TOP MARKER (design decision). MapLibre draws
+                // the layers in order, and the home layer was added last: the home pin was above
+                // the aircraft arrow, which was "lost" below it at the home point. The home
+                // layer goes below the aircraft layer; the team and dropped markers are already
+                // below both.
+                style.addLayerBelow(hLayer, AIRCRAFT_LAYER_ID)
                 homeLayer = hLayer
             }
         }
@@ -1055,7 +1095,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
      *  dialog (the service reuses its projection — see the Android-14 note there). */
     private fun onVideoQualityTapped() {
         AppLog.v(TAG, "long-press: video quality")
-        val prefs = getSharedPreferences("takpilot2_tak", MODE_PRIVATE)
+        val prefs = getSharedPreferences(com.dji.sdk.sample.tak.TakConnectActivity.PREFS, MODE_PRIVATE)
         val current = com.dji.sdk.sample.tak.StreamProfile
             .fromPref(prefs.getString("video_profile", null))
 
@@ -1117,7 +1157,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
             return
         }
         // Guard on config before prompting for anything.
-        val p = getSharedPreferences("takpilot2_tak", MODE_PRIVATE)
+        val p = getSharedPreferences(com.dji.sdk.sample.tak.TakConnectActivity.PREFS, MODE_PRIVATE)
         if ((p.getString("video_host", "") ?: "").isEmpty() ||
             (p.getString("video_streamid", "") ?: "").isEmpty()) {
             AppLog.w(TAG, "tap: LIVE ignored — video server not configured in Pre-Flight Setup")
@@ -1154,9 +1194,9 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
                 if (projectionRequestedForEmergency &&
                     TakManager.getInstance().isEmergencyBroadcastActive
                 ) {
-                    AppLog.w(TAG, "Emergency Broadcast cancelled — screen capture was refused")
+                    AppLog.w(TAG, "Broadcast Override cancelled — screen capture was refused")
                     TakManager.getInstance().cancelEmergencyBroadcast()
-                    showNotice("Screen capture refused — Emergency Broadcast stopped", refused = true)
+                    showNotice("Screen capture refused — Broadcast Override stopped", refused = true)
                 } else {
                     Toast.makeText(this, "Screen capture permission denied — no stream started",
                         Toast.LENGTH_LONG).show()
@@ -1179,7 +1219,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
         // touch would do that. A pilot
         // touching RTH to make sure the aircraft IS returning stopped the return instead. Now it
         // opens the menu, and the cancel is the one deliberate button there.
-        if (TakBridgeHolder.hud()?.isGoingHome == true) {
+        if (TakBridgeHolder.isGoingHome()) {
             AppLog.i(TAG, "RTH touched during a return — menu")
             rthMenu()
             return
@@ -1212,7 +1252,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
      * pilot that the menu does not mean what it says.
      */
     private fun rthMenu() {
-        val returning = TakBridgeHolder.hud()?.isGoingHome == true
+        val returning = TakBridgeHolder.isGoingHome()
         val b = AlertDialog.Builder(this, R.style.TakDialogTheme).setTitle("Return to Home")
         b.setMessage(if (returning) "The aircraft is returning home." else null)
         if (returning && DjiSdkBridge.isProductConnected) {
@@ -1245,7 +1285,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
             )
         }.onFailure { AppLog.e(TAG, "KeyStopGoHome threw: ${it.message}") }
         handler.postDelayed({
-            if (TakBridgeHolder.hud()?.isGoingHome == true) {
+            if (TakBridgeHolder.isGoingHome()) {
                 AppLog.e(TAG, "RETURN DID NOT STOP — still GO_HOME ${RTH_CANCEL_CONFIRM_MS}ms after KeyStopGoHome")
                 showNotice("The return did not stop", refused = true)
             } else {
@@ -1275,32 +1315,87 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
         // OperatorLocation issues the real request and refuses a stale seed — which matters
         // here more than anywhere, because this value decides where RTH flies the aircraft.
         OperatorLocation.start(this)
-        val loc = OperatorLocation.latest
-        if (loc == null) {
-            AppLog.w(TAG, "reset home point aborted — no phone GPS fix from GPS/NETWORK providers")
-            Toast.makeText(this, "No phone GPS fix available", Toast.LENGTH_SHORT).show()
+        // ⚠ GPS ONLY, ±10 m, AT MOST 10 s OLD. `latest` is whichever
+        // provider answered last, and the network provider can be hundreds of metres off; a
+        // home point set from it sends Return to Home — and the signal-loss failsafe — there.
+        // The rule and its texts live in HomePointPolicy.
+        val loc = OperatorLocation.latestGps
+        val ageMs = loc?.let {
+            (android.os.SystemClock.elapsedRealtimeNanos() - it.elapsedRealtimeNanos) / 1_000_000
+        } ?: 0L
+        val accuracyM = loc?.takeIf { it.hasAccuracy() }?.accuracy?.toDouble()
+        val refusal = com.dji.sdk.sample.tak.HomePointPolicy.refusal(
+            hasFix = loc != null, isGps = loc != null, accuracyM = accuracyM, ageMs = ageMs)
+        if (loc == null || accuracyM == null || refusal != null) {
+            AppLog.w(TAG, "reset home point refused: ${refusal ?: "no GPS fix"} " +
+                "(newest fix of any provider: ${OperatorLocation.latest?.let { "${it.provider} ±${it.accuracy}m" } ?: "none"})")
+            Toast.makeText(this, refusal ?: "Home point not changed. The controller has no GPS position.",
+                Toast.LENGTH_LONG).show()
             return
         }
         AppLog.i(TAG, "reset home point: phone fix ${"%.6f, %.6f".format(loc.latitude, loc.longitude)} " +
-            "(provider=${loc.provider}, age=${(System.currentTimeMillis() - loc.time) / 1000}s, acc=${loc.accuracy}m)")
+            "(provider=${loc.provider}, age=${ageMs / 1000}s, acc=${loc.accuracy}m)")
+        val hud = TakBridgeHolder.hud()
+        val fromHomeM = hud?.takeIf { it.homeSet }?.let {
+            com.dji.sdk.sample.tak.CameraSlantPoint.distanceMeters(
+                it.homeLat, it.homeLon, loc.latitude, loc.longitude)
+        }
         // Destructive variant (red accent), matching the marker Delete / Clear All confirms:
-        // this doesn't delete anything, but it changes where RTH will fly the aircraft, and a
-        // stale phone fix here is a genuine safety problem — the same "read this before you
-        // tap" signal the rest of the app's red confirms carry.
+        // this doesn't delete anything, but it changes where RTH will fly the aircraft — the
+        // same "read this before you tap" signal the rest of the app's red confirms carry.
         AlertDialog.Builder(this, R.style.TakDialogTheme_Destructive)
             .setTitle("Reset Home Point")
-            .setMessage("Set the aircraft's home point to your current location " +
-                "(%.6f, %.6f)? This changes where Return to Home will send it.".format(loc.latitude, loc.longitude))
+            .setMessage(com.dji.sdk.sample.tak.HomePointPolicy.confirmText(
+                loc.latitude, loc.longitude, accuracyM, fromHomeM))
             .setPositiveButton("Set Home Here") { _, _ ->
                 AppLog.i(TAG, "reset home point confirmed — setting KeyHomeLocation")
-                KeyManager.getInstance().setValue(
-                    KeyTools.createKey(FlightControllerKey.KeyHomeLocation),
-                    LocationCoordinate2D(loc.latitude, loc.longitude),
-                    toastResultCallback("Home point updated", "Set home failed"),
-                )
+                setHomeAndReadBack(loc.latitude, loc.longitude)
             }
             .setNegativeButton("Cancel") { _, _ -> AppLog.i(TAG, "reset home point cancelled at confirm dialog") }
             .show()
+    }
+
+    /**
+     * Sends the home point, then ASKS THE AIRCRAFT where its home point is (two-argument
+     * read) before it tells the pilot "Home point updated". A write that reports
+     * success is the aircraft accepting the command, not proof of where home now is, and this
+     * is the one setting the pilot cannot see change.
+     */
+    private fun setHomeAndReadBack(lat: Double, lon: Double) {
+        val notConfirmed = "The aircraft did not confirm the new home point. Check the home point on the map."
+        val key = KeyTools.createKey(FlightControllerKey.KeyHomeLocation)
+        val answered = java.util.concurrent.atomic.AtomicBoolean(false)
+        fun tell(text: String) {
+            if (!answered.compareAndSet(false, true)) return
+            runOnUiThread { Toast.makeText(this, text, Toast.LENGTH_LONG).show() }
+        }
+        KeyManager.getInstance().setValue(key, LocationCoordinate2D(lat, lon),
+            object : CommonCallbacks.CompletionCallback {
+                override fun onSuccess() {
+                    AppLog.i(TAG, "set home -> OK, reading it back")
+                    KeyManager.getInstance().getValue(key,
+                        object : CommonCallbacks.CompletionCallbackWithParam<LocationCoordinate2D> {
+                            override fun onSuccess(v: LocationCoordinate2D?) {
+                                val off = v?.let {
+                                    com.dji.sdk.sample.tak.CameraSlantPoint.distanceMeters(
+                                        it.latitude, it.longitude, lat, lon)
+                                }
+                                AppLog.i(TAG, "home read-back: ${v?.latitude}, ${v?.longitude} (off=${off}m)")
+                                tell(if (off != null &&
+                                        off <= com.dji.sdk.sample.tak.HomePointPolicy.READ_BACK_TOLERANCE_M)
+                                    "Home point updated" else notConfirmed)
+                            }
+                            override fun onFailure(error: IDJIError) {
+                                AppLog.w(TAG, "home read-back failed: ${describeError(error)}")
+                                tell(notConfirmed)
+                            }
+                        })
+                }
+                override fun onFailure(error: IDJIError) {
+                    AppLog.i(TAG, "set home -> ${describeError(error)}")
+                    tell("Set home failed: ${describeError(error)}")
+                }
+            })
     }
 
     /** MSDK v5 action-key runner: a toast on the result, logged either way. */
@@ -1328,22 +1423,6 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
         )
     }
 
-    private fun toastResultCallback(successMsg: String, failurePrefix: String) =
-        object : CommonCallbacks.CompletionCallback {
-            override fun onSuccess() {
-                AppLog.i(TAG, "$successMsg -> OK")
-                runOnUiThread { Toast.makeText(this@TAKPilot2GoFlightActivity, successMsg, Toast.LENGTH_SHORT).show() }
-            }
-
-            override fun onFailure(error: IDJIError) {
-                AppLog.i(TAG, "$successMsg -> ${describeError(error)}")
-                runOnUiThread {
-                    Toast.makeText(this@TAKPilot2GoFlightActivity,
-                        "$failurePrefix: ${describeError(error)}", Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
-
     /** Tapping while already recording stops it; otherwise switches the camera to video mode
      *  and starts recording — no confirmation needed, unlike RTH, since recording is easily
      *  reversible and not flight-safety-critical.
@@ -1359,7 +1438,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
             Toast.makeText(this, "Aircraft not connected", Toast.LENGTH_SHORT).show()
             return
         }
-        if (TakBridgeHolder.hud()?.isRecording == true) {
+        if (TakBridgeHolder.isRecording()) {
             AppLog.i(REC_TAG, "already recording — sending KeyStopRecord")
             performRecordAction(CameraKey.KeyStopRecord, "Recording stopped", "Stop failed", "stopRecord")
             return
@@ -1367,7 +1446,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
         // ⚠ REC RECORDS FROM ANY MODE: the pill puts the
         // camera in video if it is not there, starts, and leaves it in video. The pill always
         // reads REC; the media switch names the mode.
-        if (TakBridgeHolder.hud()?.cameraMode == CameraMode.VIDEO_NORMAL) {
+        if (TakBridgeHolder.cameraMode() == CameraMode.VIDEO_NORMAL) {
             AppLog.i(REC_TAG, "camera reports VIDEO_NORMAL — starting")
             performRecordAction(CameraKey.KeyStartRecord, "Recording started", "Start failed", "startRecord")
             return
@@ -1518,7 +1597,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
      *  and none of them look like an answer. */
     private fun showFaaUnknown(text: String) {
         fpvFaaCeiling.visibility = View.VISIBLE
-        fpvFaaCeiling.text = text
+        fpvFaaCeiling.setTextIfChanged(text)
         fpvFaaCeiling.setTextColor(
             ContextCompat.getColor(applicationContext, R.color.tp_state_unknown))
     }
@@ -1531,12 +1610,14 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
         // and an absent readout reads as "nothing to worry about" rather than "I do not know" —
         // the pilot cannot tell a 400 ft answer they have not been given from one that did not
         // need giving. Unknown is its own state, in its own colour (standing rule).
-        if (!com.dji.sdk.sample.tak.UasfmIndex.hasCoverage(this)) {
-            showFaaUnknown("FAA — no data downloaded")
+        // An area with airspace class data and no grid cell at all is still FAA data.
+        if (!com.dji.sdk.sample.tak.UasfmIndex.hasCoverage(this) &&
+            !com.dji.sdk.sample.tak.AirspaceIndex.hasClassData(this)) {
+            showFaaUnknown("FAA — No Data Downloaded")
             return
         }
         if (hud == null || !hud.hasFix) {
-            showFaaUnknown("FAA — no fix")
+            showFaaUnknown("FAA — Waiting for Aircraft GPS")
             return
         }
 
@@ -1559,30 +1640,20 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
         val ceiling = cachedFaaCeilingFt
         fpvFaaCeiling.visibility = View.VISIBLE
         when {
-            // "AGL" is spelled out because the readout directly above this now shows MSL, and a
-            // bare "FAA 200 ft" next to a "1200 ft MSL" invites reading the ceiling as an MSL
-            // figure. UASFM ceilings are always height above ground.
-            ceiling != null -> {
-                fpvFaaCeiling.text = "FAA $ceiling ft AGL$approx"
-                fpvFaaCeiling.setTextColor(
-                    if (aglFt > ceiling) ContextCompat.getColor(applicationContext, R.color.tp_btn_danger_dialog)
-                    else android.graphics.Color.WHITE
-                )
-            }
-            // Inside what was downloaded but in no cell: the FAA publishes no facility map
-            // here, which means uncontrolled airspace and the plain Part 107 ceiling. Shown
-            // grey and labelled so it never reads as "the facility map says 400".
-            cachedFaaWithinDownloadedArea -> {
-                val part107 = com.dji.sdk.sample.tak.UasfmIndex.PART_107_DEFAULT_CEILING_FT
-                fpvFaaCeiling.text = "Class G · $part107 ft AGL$approx"
-                fpvFaaCeiling.setTextColor(
-                    if (aglFt > part107) ContextCompat.getColor(applicationContext, R.color.tp_btn_danger_dialog)
-                    else ContextCompat.getColor(applicationContext, R.color.tp_text_secondary)
-                )
+            // In a grid cell, or inside what was downloaded with no cell: ONE FORMAT,
+            // `Class - SEG - Grid` (design decision), from CeilingBands through the one
+            // lookup, AirspaceCard. "AGL" is on the height because the readout above shows
+            // MSL. A missing cell does not prove uncontrolled airspace: the FAA class polygons
+            // give the class.
+            ceiling != null || cachedFaaWithinDownloadedArea -> {
+                // The line follows the height of the aircraft under a Class B, C or D shelf.
+                com.dji.sdk.sample.tak.AirspaceCard.paintFlightLine(
+                    fpvFaaCeiling, hud.lat, hud.lon, aglFt,
+                    agl.mslMeters?.let { Units.metersToFeet(it) }, approx)
             }
             // Outside the downloaded box entirely — we genuinely don't know. Amber, because
             // silently implying 400 ft here would be a guess dressed up as information.
-            else -> showFaaUnknown("FAA — no data here")
+            else -> showFaaUnknown("FAA — No Data Here")
         }
     }
 
@@ -1663,7 +1734,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
             // pill and the button. Unknown mode counts as "not video": the path re-asserts it.
             android.view.KeyEvent.KEYCODE_BUTTON_L1 -> {
                 if (event.repeatCount == 0) {
-                    val mode = TakBridgeHolder.hud()?.cameraMode
+                    val mode = TakBridgeHolder.cameraMode()
                     if (mode == CameraMode.VIDEO_NORMAL) {
                         AppLog.i(TAG, "controller LEFT shoulder — camera in VIDEO, the firmware records")
                     } else {
@@ -1735,15 +1806,14 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
             AppLog.i(TAG, "zoom pill: to the ${if (toTele) "tele" else "wide"} camera")
             sourceSwitchPending = true
             switchSourceThenFinish(
-                KeyTools.createKey(CameraKey.KeyCameraVideoStreamSource, MAIN_CAM),
+                streamSourceKey,
                 if (toTele) CameraVideoStreamSourceType.ZOOM_CAMERA
                 else CameraVideoStreamSourceType.WIDE_CAMERA,
                 if (toTele) (parkedZoomRatio ?: zoomCamMin) else 1.0, 1.0)
             return
         }
         KeyManager.getInstance().setValue(
-            KeyTools.createCameraKey(
-                CameraKey.KeyCameraZoomRatios, MAIN_CAM, CameraLensType.CAMERA_LENS_ZOOM),
+            zoomRatioKey,
             1.0,
             object : CommonCallbacks.CompletionCallback {
                 override fun onSuccess() {
@@ -1801,8 +1871,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
      */
     private fun adoptZoomRatioFromCamera(attempt: Int = 1) {
         if (attempt > ZOOM_ADOPT_MAX_ATTEMPTS) return
-        val key = KeyTools.createCameraKey(
-            CameraKey.KeyCameraZoomRatios, MAIN_CAM, CameraLensType.CAMERA_LENS_ZOOM)
+        val key = zoomRatioKey
         KeyManager.getInstance().getValue(key,
             object : CommonCallbacks.CompletionCallbackWithParam<Double> {
                 override fun onSuccess(value: Double?) {
@@ -1818,9 +1887,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
                             renderZoomPill()
                             TakBridgeHolder.setZoomFactor(value)
                             com.dji.sdk.sample.tak.CameraFov.refresh(irOn, value, wideLive)
-                        }
-                        // Keep asking while it is still moving; stop once two reads agree.
-                        if (!settled) {
+                            // Keep asking while it is still moving; stop once two reads agree.
                             handler.postDelayed(
                                 { adoptZoomRatioFromCamera(attempt + 1) }, ZOOM_ADOPT_RETRY_MS)
                         }
@@ -1840,11 +1907,8 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
         // the wide camera on screen the tele moves off screen and stays there, as in DJI Pilot
         // 2: only the zoom pill changes the camera. Its ratio is kept for the pill's switch.
         // wideLive is true only on that aircraft: see liveWide.
-        if (wideLive) {
-            parkedZoomRatio = ratio
-            return
-        }
         parkedZoomRatio = ratio
+        if (wideLive) return
         if (kotlin.math.abs(ratio - zoomRatio) < 0.01) return
         zoomRatio = ratio
         renderZoomPill()
@@ -1933,8 +1997,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
         dialWriting = true
         dialWriteAtMs = now
         KeyManager.getInstance().setValue(
-            KeyTools.createCameraKey(
-                CameraKey.KeyCameraZoomRatios, MAIN_CAM, CameraLensType.CAMERA_LENS_ZOOM),
+            zoomRatioKey,
             target,
             object : CommonCallbacks.CompletionCallback {
                 override fun onSuccess() = runOnUiThread {
@@ -2058,13 +2121,12 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
      * same geometric term; field-calibrated for both, see [CrosshairView]'s constants.
      */
     private fun updateGimbalPitch(hud: com.dji.sdk.sample.tak.DroneTakBridge.Hud?) {
-        fpvGimbalYaw.text = com.dji.sdk.sample.tak.GimbalYawText.label(hud?.gimbalYawRelDeg)
+        fpvGimbalYaw.setTextIfChanged(com.dji.sdk.sample.tak.GimbalYawText.label(hud?.gimbalYawRelDeg))
         val pitch = hud?.gimbalPitch
         // Whether a marker dropped RIGHT NOW would get CameraSlantPoint's terrain-corrected
         // solve — the same question CameraSlantPoint.compute itself asks (DTED coverage at the
         // aircraft's OWN current position, not just whether any DTED is loaded anywhere).
-        val dtedAvailable = hud != null &&
-            com.dji.sdk.sample.tak.DtedIndex.elevationAt(this, hud.lat, hud.lon) != null
+        val dtedAvailable = hud != null && dtedUnderAircraft(hud)
         crosshairView.setGimbalPitch(pitch, dtedAvailable)
         // Look-point distance and bearing at the reticle's lower-right. Null — and no
         // text — when the camera is at/above the horizon or telemetry is not ready;
@@ -2078,7 +2140,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
                 else "%s  %03.0f°T".format(java.util.Locale.US, Units.distance(range), brg)
             })
         if (pitch == null) {
-            fpvGimbalPitch.text = "GIMBAL —"
+            fpvGimbalPitch.setTextIfChanged("GIMBAL —")
             fpvGimbalPitch.setTextColor(ContextCompat.getColor(applicationContext, R.color.tp_text_secondary))
             return
         }
@@ -2089,7 +2151,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
             pitch >= 1.0 -> "GIMBAL %.0f° UP".format(pitch)
             else -> "GIMBAL LEVEL"
         }
-        fpvGimbalPitch.text = label
+        fpvGimbalPitch.setTextIfChanged(label)
         // Shared classifier, not a second copy of the thresholds — these two displays drifting
         // apart would be worse than having only one of them.
         fpvGimbalPitch.setTextColor(CrosshairView.accuracyColorFor(this, pitch, dtedAvailable))
@@ -2159,6 +2221,9 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
         view.findViewById<TextView>(R.id.arFieldGuideLink).setOnClickListener {
             dialog.dismiss()
             AppLog.v(TAG, "AR menu: opening field guide at the AR section")
+            // The track, the video and the flight record go on while the pilot reads.
+            // See feedsKeptForGuide.
+            feedsKeptForGuide = true
             startActivity(FieldGuideActivity.intent(this, FieldGuideActivity.ANCHOR_AR))
         }
         dialog.show()
@@ -2350,8 +2415,8 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
      *
      * Two independent rules, both about whether a computed ground point means anything:
      *
-     *  1. **Look angle.** Asks [CrosshairView.accuracyColorFor] — the SAME call that tints the
-     *     reticle and the HUD gimbal readout — so "red reticle" and "drop refused" can never
+     *  1. **Look angle.** Asks [CrosshairView.accuracyFor] — the SAME classifier behind
+     *     [CrosshairView.accuracyColorFor], which tints the reticle and the HUD gimbal readout — so "red reticle" and "drop refused" can never
      *     disagree. A separate threshold here would eventually drift and the pilot would see a
      *     red reticle accept a drop.
      *  2. **Height above ground.** Below [MIN_DROP_AGL_FT] the geometry is worthless: ground
@@ -2378,24 +2443,44 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
 
         // The same question CameraSlantPoint asks: DTED coverage at the aircraft's OWN position,
         // not whether any DTED is loaded somewhere.
-        val dtedAvailable = hud.hasFix &&
-            com.dji.sdk.sample.tak.DtedIndex.elevationAt(this, hud.lat, hud.lon) != null
-        if (CrosshairView.accuracyColorFor(this, pitch, dtedAvailable) ==
-            ContextCompat.getColor(applicationContext, R.color.tp_hud_accuracy_poor)) {
+        val dtedAvailable = hud.hasFix && dtedUnderAircraft(hud)
+        if (CrosshairView.accuracyFor(pitch, dtedAvailable) == CrosshairView.Accuracy.POOR) {
             return "look angle too shallow — tilt the gimbal down"
         }
         return null
     }
 
-    /** True when a marker must not be placed. Kept as a predicate for the call sites that only
-     *  need the yes/no; the reason itself comes from [dropRefusalReason]. */
-    private fun aimTooPoorToDrop(): Boolean = dropRefusalReason() != null
+    /**
+     * DTED coverage at the aircraft's OWN position — the one question behind the reticle tint
+     * and the drop gate, so the two cannot drift apart. Callers decide whether a fix is needed
+     * first; this only asks the terrain index.
+     */
+    private fun dtedUnderAircraft(hud: com.dji.sdk.sample.tak.DroneTakBridge.Hud): Boolean =
+        com.dji.sdk.sample.tak.DtedIndex.elevationAt(this, hud.lat, hud.lon) != null
 
-    /** Shared refusal, so every drop route gives the pilot the same — and specific — reason. */
-    private fun refuseDropForAim() {
-        val why = dropRefusalReason() ?: return
-        AppLog.w(TAG, "marker drop refused — $why")
-        showNotice("Cannot place the marker. $why", refused = true)
+    /**
+     * The one gate every marker route goes through: the aim check, then the look point.
+     *
+     * Shared refusal, so every drop route gives the pilot the same — and specific — reason. The
+     * reason is worked out ONCE per press (it costs a terrain reading and a DTED lookup); it used
+     * to be worked out twice, once to ask yes/no and again for the words.
+     *
+     * @param what names the route in the log line. @param verb is the notice's verb ("place",
+     *   "move") when there is no look point.
+     * @return the look point, or null when the press was refused (the pilot has been told).
+     */
+    private fun lookPointOrRefuse(what: String, verb: String): Triple<Double, Double, Double>? {
+        dropRefusalReason()?.let { why ->
+            AppLog.w(TAG, "marker drop refused — $why")
+            showNotice("Cannot place the marker. $why", refused = true)
+            return null
+        }
+        val look = TakBridgeHolder.lookPoint()
+        if (look == null) {
+            AppLog.w(TAG, "$what refused — no look point (GPS/gimbal not ready)")
+            showNotice("Cannot $verb the marker. Wait for GPS and the gimbal.", refused = true)
+        }
+        return look
     }
 
     /**
@@ -2448,14 +2533,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
      */
     private fun onQuickDropTapped() {
         AppLog.v(TAG, "tap: reticle (quick marker)")
-        if (aimTooPoorToDrop()) { refuseDropForAim(); return }
-        val look = TakBridgeHolder.lookPoint()
-        if (look == null) {
-            AppLog.w(TAG, "quick marker refused — no look point (GPS/gimbal not ready)")
-            showNotice("Cannot place the marker. Wait for GPS and the gimbal.", refused = true)
-            return
-        }
-        val (lat, lon, elev) = look
+        val (lat, lon, elev) = lookPointOrRefuse("quick marker", "place") ?: return
         // Move first: moveQuick keeps the uid, so the marker slides in place on every other TAK
         // client rather than the team seeing a delete and a new contact.
         if (TakDropMarkers.moveQuick(lat, lon, elev)) {
@@ -2488,14 +2566,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
      */
     private fun onStaticMarkerAction(source: String) {
         AppLog.v(TAG, "$source: static marker")
-        if (aimTooPoorToDrop()) { refuseDropForAim(); return }
-        val look = TakBridgeHolder.lookPoint()
-        if (look == null) {
-            AppLog.w(TAG, "static marker refused — no look point (GPS/gimbal not ready)")
-            showNotice("Cannot place the marker. Wait for GPS and the gimbal.", refused = true)
-            return
-        }
-        val (lat, lon, elev) = look
+        val (lat, lon, elev) = lookPointOrRefuse("static marker", "place") ?: return
         pickAffiliationThen("Marker Type") { aff ->
             // Take the auto name first and hand it straight back, the same way the drop-pin
             // dialog does: placeAt consumes the counter only when the name it gets is the one
@@ -2509,14 +2580,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
 
     private fun onDropPinTapped() {
         AppLog.v(TAG, "tap: drop pin")
-        if (aimTooPoorToDrop()) { refuseDropForAim(); return }
-        val look = TakBridgeHolder.lookPoint()
-        if (look == null) {
-            AppLog.w(TAG, "drop pin refused — no look point (GPS/gimbal not ready)")
-            showNotice("Cannot place the marker. Wait for GPS and the gimbal.", refused = true)
-            return
-        }
-        val (lat, lon, elev) = look
+        val (lat, lon, elev) = lookPointOrRefuse("drop pin", "place") ?: return
 
         val view = layoutInflater.inflate(R.layout.dialog_drop_pin, null)
         val nameField = view.findViewById<android.widget.EditText>(R.id.dropPinName)
@@ -2850,14 +2914,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
     }
 
     private fun onMoveMarkerTapped(pin: TakDropMarkers.PinInfo) {
-        if (aimTooPoorToDrop()) { refuseDropForAim(); return }
-        val look = TakBridgeHolder.lookPoint()
-        if (look == null) {
-            AppLog.w(TAG, "marker move refused — no look point (GPS/gimbal not ready)")
-            showNotice("Cannot move the marker. Wait for GPS and the gimbal.", refused = true)
-            return
-        }
-        val (lat, lon, elev) = look
+        val (lat, lon, elev) = lookPointOrRefuse("marker move", "move") ?: return
         AppLog.i(TAG, "marker move: ${pin.key} -> $lat,$lon elev=$elev")
         TakDropMarkers.moveToLookPoint(pin.key, lat, lon, elev)
     }
@@ -3046,7 +3103,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
             endPhotoSequence()
             return
         }
-        if (TakBridgeHolder.hud()?.cameraMode == CameraMode.PHOTO_NORMAL) {
+        if (TakBridgeHolder.cameraMode() == CameraMode.PHOTO_NORMAL) {
             AppLog.i(REC_TAG, "photo: camera already reports PHOTO_NORMAL — shooting")
             shoot()
             return
@@ -3130,7 +3187,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
         val bearing = CameraSlantPoint.initialBearingDeg(
             fix.latitude, fix.longitude, hud.lat, hud.lon)
         // Signed relative turn, -180..+180: which way and how far the pilot must rotate.
-        fpvAntennaArc.setRelativeBearing(((bearing - facing + 540.0) % 360.0) - 180.0)
+        fpvAntennaArc.setRelativeBearing(CameraSlantPoint.norm180(bearing - facing))
         fpvAntennaArc.setCompassReliable(com.dji.sdk.sample.tak.ControllerCompass.reliable)
     }
 
@@ -3153,7 +3210,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
         // key nothing has fetched yet is absent from it — so on a fresh start it answers null
         // for ever and the controls keep their assumed defaults. Same trap the lights pill
         // fell into.
-        val sourceKey = KeyTools.createKey(CameraKey.KeyCameraVideoStreamSource, MAIN_CAM)
+        val sourceKey = streamSourceKey
         KeyManager.getInstance().getValue(sourceKey,
             object : CommonCallbacks.CompletionCallbackWithParam<CameraVideoStreamSourceType> {
                 override fun onSuccess(value: CameraVideoStreamSourceType?) {
@@ -3186,13 +3243,12 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
             AppLog.i(TAG, "entry found the WIDE camera live — moving to the zoom camera at 1x")
             sourceSwitchPending = true
             KeyManager.getInstance().setValue(
-                KeyTools.createCameraKey(
-                    CameraKey.KeyCameraZoomRatios, MAIN_CAM, CameraLensType.CAMERA_LENS_ZOOM),
+                zoomRatioKey,
                 1.0,
                 object : CommonCallbacks.CompletionCallback {
                     override fun onSuccess() {
                         switchSourceThenFinish(
-                            KeyTools.createKey(CameraKey.KeyCameraVideoStreamSource, MAIN_CAM),
+                            streamSourceKey,
                             CameraVideoStreamSourceType.ZOOM_CAMERA, 1.0, 1.0)
                     }
 
@@ -3219,8 +3275,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
         AppLog.i(TAG, "camera state adopted from the aircraft: source=$source")
 
         if (source == CameraVideoStreamSourceType.ZOOM_CAMERA) {
-            val zoomKey = KeyTools.createCameraKey(
-                CameraKey.KeyCameraZoomRatios, MAIN_CAM, CameraLensType.CAMERA_LENS_ZOOM)
+            val zoomKey = zoomRatioKey
             KeyManager.getInstance().getValue(zoomKey,
                 object : CommonCallbacks.CompletionCallbackWithParam<Double> {
                     override fun onSuccess(value: Double?) {
@@ -3250,19 +3305,10 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
         }
 
         if (irOn) {
-            val paletteKey = KeyTools.createCameraKey(
-                CameraKey.KeyThermalPalette, MAIN_CAM, CameraLensType.CAMERA_LENS_THERMAL)
-            KeyManager.getInstance().getValue(paletteKey,
+            KeyManager.getInstance().getValue(thermalPaletteKey,
                 object : CommonCallbacks.CompletionCallbackWithParam<CameraThermalPalette> {
                     override fun onSuccess(value: CameraThermalPalette?) {
-                        val i = IR_PALETTES.indexOfFirst { it.first == value }
-                        if (i < 0) return
-                        runOnUiThread {
-                            irPalette = i
-                            irPaletteButton.text = IR_PALETTES[i].second
-                            AppLog.i(TAG, "palette adopted from the aircraft: " +
-                                IR_PALETTES[i].second)
-                        }
+                        adoptPalette(value) { "palette adopted from the aircraft: $it" }
                     }
 
                     override fun onFailure(error: IDJIError) {}
@@ -3285,7 +3331,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
                     // start 1.2 s later was refused for a recording already running, which
                     // reached the pilot as a failure toast for a recording that had started.
                     // A recording the camera reports is the outcome asked for, whoever began it.
-                    if (TakBridgeHolder.hud()?.isRecording == true) {
+                    if (TakBridgeHolder.isRecording()) {
                         AppLog.i(REC_TAG, "camera already recording after the settle — the firmware started it; nothing to send")
                         return@postDelayed
                     }
@@ -3307,13 +3353,13 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
      */
     private fun onMediaModeRequested(wanted: MediaModeView.Mode) {
         if (!DjiSdkBridge.isProductConnected) { showNotice("Aircraft not connected", refused = true); return }
-        if (TakBridgeHolder.hud()?.isRecording == true) {
+        if (TakBridgeHolder.isRecording()) {
             AppLog.w(REC_TAG, "media mode $wanted refused — the camera is recording")
             showNotice("Stop the recording to change the camera mode", refused = true)
             return
         }
         val target = if (wanted == MediaModeView.Mode.VIDEO) CameraMode.VIDEO_NORMAL else CameraMode.PHOTO_NORMAL
-        if (TakBridgeHolder.hud()?.cameraMode == target) return
+        if (TakBridgeHolder.cameraMode() == target) return
         AppLog.i(REC_TAG, "tap: media mode -> $target")
         KeyManager.getInstance().setValue(
             KeyTools.createKey(CameraKey.KeyCameraMode, MAIN_CAM), target,
@@ -3370,7 +3416,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
                       else CameraVideoStreamSourceType.ZOOM_CAMERA
         val target = if (irOn) visible
                      else CameraVideoStreamSourceType.INFRARED_CAMERA
-        val sourceKey = KeyTools.createKey(CameraKey.KeyCameraVideoStreamSource, MAIN_CAM)
+        val sourceKey = streamSourceKey
         AppLog.i(TAG, "IR: switching stream source to $target")
         irButton.isEnabled = false
         KeyManager.getInstance().setValue(sourceKey, target,
@@ -3411,6 +3457,23 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
             })
     }
 
+    /**
+     * Shows the palette the CAMERA reported — screen entry and the read-back after a tap both
+     * land here, so the pill can only ever be painted from the aircraft's answer.
+     *
+     * @return false when [value] is not one of [IR_PALETTES]; the pill is then left as it is.
+     */
+    private fun adoptPalette(value: CameraThermalPalette?, logLine: (String) -> String): Boolean {
+        val i = IR_PALETTES.indexOfFirst { it.first == value }
+        if (i < 0) return false
+        runOnUiThread {
+            irPalette = i
+            irPaletteButton.text = IR_PALETTES[i].second
+            AppLog.i(TAG, logLine(IR_PALETTES[i].second))
+        }
+        return true
+    }
+
     private fun hasThermal(): Boolean =
         com.dji.sdk.sample.tak.aircraft.ActiveAircraft.profile.hasThermal
 
@@ -3418,8 +3481,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
     private fun onIrPaletteTapped() {
         val next = (irPalette + 1) % IR_PALETTES.size
         val (palette, label) = IR_PALETTES[next]
-        val key = KeyTools.createCameraKey(
-            CameraKey.KeyThermalPalette, MAIN_CAM, CameraLensType.CAMERA_LENS_THERMAL)
+        val key = thermalPaletteKey
         AppLog.i(TAG, "IR palette: asking for $label")
         KeyManager.getInstance().setValue(key, palette,
             object : CommonCallbacks.CompletionCallback {
@@ -3430,15 +3492,8 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
                     KeyManager.getInstance().getValue(key,
                         object : CommonCallbacks.CompletionCallbackWithParam<CameraThermalPalette> {
                             override fun onSuccess(value: CameraThermalPalette?) {
-                                val i = IR_PALETTES.indexOfFirst { it.first == value }
-                                if (i < 0) {
+                                if (!adoptPalette(value) { "IR palette now $it (read back)" }) {
                                     AppLog.w(TAG, "IR palette read-back $value not in known list")
-                                    return
-                                }
-                                runOnUiThread {
-                                    irPalette = i
-                                    irPaletteButton.text = IR_PALETTES[i].second
-                                    AppLog.i(TAG, "IR palette now ${IR_PALETTES[i].second} (read back)")
                                 }
                             }
 
@@ -3591,10 +3646,8 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
             pill.setOnClickListener { onMessagePillTapped(i + 1) }
         }
         // The panel repaints as the upload runs and when the message ends by itself.
-        SpeakerBroadcast.onChanged = {
-            renderOnAirChip()
-            renderAccessoryPanel()
-        }
+        // renderAccessoryPanel paints the ◀ ACC chip first, so the chip follows too.
+        SpeakerBroadcast.onChanged = { renderAccessoryPanel() }
         accessorySpeakerVolumeLabel = findViewById(R.id.accessorySpeakerVolumeLabel)
         accessorySpeakerVolume = findViewById(R.id.accessorySpeakerVolume)
         accessorySpeakerStatus = findViewById(R.id.accessorySpeakerStatus)
@@ -3610,12 +3663,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
             }
             true
         }
-        SpeakerTalk.onChanged = {
-            runOnUiThread {
-                renderOnAirChip()
-                renderAccessoryPanel()
-            }
-        }
+        SpeakerTalk.onChanged = { runOnUiThread { renderAccessoryPanel() } }
 
         // The panel eats every touch that lands on it. Without this the taps between the
         // controls fall through to the video and drop a marker — the same hazard noted
@@ -3736,11 +3784,17 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
             return
         }
         if (!claimAccessoryWrite("message")) return
+        // ⚠ THIS RESULT IS THE ONLY RELEASE OF THE "message" CLAIM, so SpeakerBroadcast fires it
+        // exactly one time for every run, a stop included. A stop before the play started used to
+        // send nothing, and the claim then refused every later message press without a word.
         SpeakerBroadcast.play(this, slot, repeat = speakerRepeatArmed) { ok, why ->
             runOnUiThread {
                 releaseAccessoryWrite("message")
                 renderAccessoryPanel()
-                if (!ok) showNotice(why ?: "The message did not go out", refused = true)
+                // The pilot asked for the stop, so it is not a refusal: no notice.
+                if (!ok && why != SpeakerBroadcast.STOPPED) {
+                    showNotice(why ?: "The message did not go out", refused = true)
+                }
             }
         }
     }
@@ -3801,12 +3855,6 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
     /** [actual] unless the control is mid-write, in which case what the pilot asked for. */
     private fun pendingOr(control: String, actual: Boolean?): Boolean? =
         accessoryPending[control] ?: actual
-
-    /** Shows the asked-for state at once, then lets the write resolve it. */
-    private fun showPending(control: String, value: Boolean) {
-        accessoryPending[control] = value
-        renderAccessoryPanel()
-    }
 
     private fun clearPending(control: String) {
         accessoryPending.remove(control)
@@ -3885,15 +3933,12 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
 
         if (hasLight) {
             val mode = currentLightMode()
-            val known = AircraftAccessories.lightOn != null
             accessoryLightBrightnessRow.visibility = View.VISIBLE
-            // Unknown leaves all three amber rather than claiming the light is dark.
-            renderStatePill(accessoryLightLow,
-                pendingOr(LIGHT_LOW, if (known) mode == LIGHT_LOW else null))
-            renderStatePill(accessoryLightHigh,
-                pendingOr(LIGHT_HIGH, if (known) mode == LIGHT_HIGH else null))
-            renderStatePill(accessoryLightBlink,
-                pendingOr(LIGHT_STROBE, if (known) mode == LIGHT_STROBE else null))
+            // Unknown never claims the light is dark. Here the state IS known: hasLight
+            // means the light answered, and with no answer this block is not shown at all.
+            renderStatePill(accessoryLightLow, pendingOr(LIGHT_LOW, mode == LIGHT_LOW))
+            renderStatePill(accessoryLightHigh, pendingOr(LIGHT_HIGH, mode == LIGHT_HIGH))
+            renderStatePill(accessoryLightBlink, pendingOr(LIGHT_STROBE, mode == LIGHT_STROBE))
         }
 
         if (hasSpeaker) {
@@ -4012,6 +4057,9 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
      * never collapsed into off. Every pill in the panel goes through here so the three cannot
      * drift apart.
      */
+    /** What [renderOnAirChip] last painted, as "label|green"; null until the first paint. */
+    private var lastOnAirChip: String? = null
+
     /**
      * Turns the L2 hint chip into an ON AIR light while the aircraft is speaking.
      *
@@ -4044,6 +4092,11 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
             else -> { label = null; green = false }
         }
 
+        // Painted only on a change. This runs on every speaker event and once a second through
+        // a repeat run, and re-setting the background each time was work for an unchanged chip.
+        val chipKey = "$label|$green"
+        if (chipKey == lastOnAirChip) return
+        lastOnAirChip = chipKey
         if (label == null) {
             hintL2.text = "◀ ACC"
             hintL2.setBackgroundResource(0)
@@ -4185,7 +4238,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
                 flightDiagnosticsRow.visibility = View.GONE
                 return
             }
-            flightDiagnostics.text = debugLine
+            flightDiagnostics.setTextIfChanged(debugLine)
             // Nothing left to close, so no ✕ — a control that does nothing teaches the pilot
             // that the banner does not mean what it says.
             flightDiagnosticsClose.visibility = View.GONE
@@ -4204,11 +4257,11 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
         // the arrow points up to say "more above"; open, the list stands above the arrow that
         // closes it, worst first from the top.
         val more = d.all.size > 1
-        flightDiagnostics.text = when {
+        flightDiagnostics.setTextIfChanged(when {
             warningExpanded -> d.all.joinToString("\n") + "\n▾"
             more -> "${d.text}  ▴"
             else -> d.text
-        }
+        })
         // Severity goes on the BACKGROUND and the text stays white.
         // Tinting the text instead left a red-on-dark-red message that was the hardest thing
         // on the screen to read at the moment it mattered.
@@ -4407,7 +4460,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
             }
             lastVideoChannelDown = videoChannelDown
         }
-        // Emergency Broadcast countdown — the listener paints on start/stop; this keeps the
+        // Broadcast Override countdown — the listener paints on start/stop; this keeps the
         // notice's mm:ss moving while it is active, on the same tick as everything else on
         // this screen.
         if (TakManager.getInstance().isEmergencyBroadcastActive) {
@@ -4416,12 +4469,12 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
             paintEmergencyBroadcast(true, TakManager.getInstance().emergencyBroadcastExpiresAtEpochMs())
         }
 
-        fpvClock.text = clockFormat.format(java.util.Date())
+        fpvClock.setTextIfChanged(clockFormat.format(java.util.Date()))
 
         // What the AIRCRAFT holds, not what Pre-Flight asked for. "RTH --" until it answers:
         // an unknown return height must not be shown as a number the pilot can rely on.
-        fpvRthAltitude.text = hud?.rthHeightM
-            ?.let { "RTH ${Units.feet(it.toDouble())}" } ?: "RTH --"
+        fpvRthAltitude.setTextIfChanged(hud?.rthHeightM
+            ?.let { "RTH ${Units.feet(it.toDouble())}" } ?: "RTH --")
         // AMBER WHILE UNKNOWN. This line once printed "RTH --" in the
         // ordinary white of every other readout, so "the aircraft confirmed this height" and
         // "the aircraft never answered" looked identical. That is how an
@@ -4437,13 +4490,13 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
         // Directly under RTH: how far home is, and how high the aircraft will climb to get
         // there. Its own view rather than a line in the telemetry block.
         val homeKnown = hud != null && hud.hasFix && hud.homeSet
-        fpvHomeDistance.text = if (homeKnown) {
+        fpvHomeDistance.setTextIfChanged(if (homeKnown) {
             val dist = CameraSlantPoint.distanceMeters(hud!!.homeLat, hud.homeLon, hud.lat, hud.lon)
             val bearing = CameraSlantPoint.initialBearingDeg(hud.homeLat, hud.homeLon, hud.lat, hud.lon)
             "HOME %s  %03.0f°T".format(Units.feet(dist), bearing)
         } else {
             "HOME — ft  —°T"
-        }
+        })
         // Grey like RTH and the airspace row (design decision) — the three advisory
         // lines read as one block. Amber while unknown, the same known/unknown convention
         // as RTH: dashes in the ordinary colour would make "no home point" look routine.
@@ -4481,7 +4534,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
         // "—" used to mean "no fix," but visually that's indistinguishable from "no telemetry
         // at all," and a pilot watching the count creep up while acquiring a fix is more useful
         // than it vanishing. The icon's color still carries the fix/no-fix distinction.
-        toolbarGps.text = hud?.satCount?.toString() ?: "—"
+        toolbarGps.setTextIfChanged(hud?.satCount?.toString() ?: "—")
         toolbarGpsIcon.setColorFilter(
             if (hud != null && hud.hasFix) 0xFF4CAF50.toInt() else 0xFFAAAAAA.toInt()
         )
@@ -4500,7 +4553,13 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
         // set, stays valid even if the live fix drops momentarily) — so this isn't gated behind
         // hud.hasFix like the marker/camera-follow logic below.
         val homeSet = hud?.homeSet == true
-        rthButton.setImageResource(if (homeSet) R.drawable.ic_rth_home_set else R.drawable.ic_rth)
+        // Set only on a change: ImageView.setImageResource re-inflates the drawable and
+        // invalidates EVERY call, even for the same resource, and this runs twice a second.
+        val rthIcon = if (homeSet) R.drawable.ic_rth_home_set else R.drawable.ic_rth
+        if (rthIcon != lastRthIcon) {
+            rthButton.setImageResource(rthIcon)
+            lastRthIcon = rthIcon
+        }
         if (homeSet) {
             // The home point does not move once set — rebuilding its GeoJSON every 500ms tick
             // was pure allocation for a value that changes once per connect.
@@ -4522,7 +4581,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
         // shows the bucketed value alongside it.
         val signalPct = hud?.uplinkSignalPct
         toolbarSignal.setPercent(signalPct)
-        toolbarSignalText.text = if (signalPct != null) "${bucketSignalPct(signalPct)}%" else "—%"
+        toolbarSignalText.setTextIfChanged(if (signalPct != null) "${bucketSignalPct(signalPct)}%" else "—%")
         toolbarSignalText.alpha = if (signalPct != null) 1.0f else 0.4f
 
         // Computed once per tick and shared: the AGL readout and the FAA ceiling check both
@@ -4708,7 +4767,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
 
         // Same uid/callsign scheme as TakConnectActivity (shared "takpilot2_tak" prefs) so a
         // drone started here shows up under the same identity once/if TAK gets connected.
-        val prefs = getSharedPreferences("takpilot2_tak", MODE_PRIVATE)
+        val prefs = getSharedPreferences(com.dji.sdk.sample.tak.TakConnectActivity.PREFS, MODE_PRIVATE)
         var uid = prefs.getString("uid", "") ?: ""
         if (uid.isEmpty()) {
             uid = "TAKPilot2-" + UUID.randomUUID().toString().substring(0, 8)
@@ -4720,6 +4779,21 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
         // manually typed "sUAS" into that other screen, even though "sUAS" was always the
         // documented first-launch default.
         currentCallsign = prefs.getString("callsign", "sUAS") ?: "sUAS"
+        // Back from the Field Guide with the bridge still running: it is the same flight on
+        // the same bridge, so it is left alone. A restart here would split nothing (sameFlight)
+        // but WOULD re-arm the one-shot limits write for an aircraft that may be flying.
+        val keptForGuide = feedsKeptForGuide
+        feedsKeptForGuide = false
+        // Back in flight from Home or Pre-Flight Setup: the bridge was kept because the motors
+        // ran (TakBridgeHolder.stopUnlessMotorsOn). The same rule as for the guide: the same
+        // flight on the same bridge, the same flight log file, and no new limits write.
+        val keptForFlight = TakBridgeHolder.keptForFlight
+        TakBridgeHolder.onFlightScreenShown()
+        if ((keptForGuide || keptForFlight) && TakBridgeHolder.isRunning) {
+            AppLog.i(TAG, "onStart: TAK bridge kept running " +
+                (if (keptForGuide) "(back from the Field Guide)" else "(the motors ran)"))
+            return
+        }
         TakBridgeHolder.start("$uid-DRONE", currentCallsign)
     }
 
@@ -4774,13 +4848,11 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
 
     override fun onStop() {
         AppLog.v(TAG, "onStop")
-        TakBridgeHolder.stop()
-        // Leaving the flight screen (back to Home, or the app going to background/closing) —
-        // don't keep pushing video nobody's watching the pilot fly against; also releases the
-        // screen-capture projection so it doesn't linger as a background foreground service.
-        if (VideoStreamerHolder.isActive) {
-            AppLog.i(TAG, "onStop: stopping live stream (left flight screen / app backgrounded)")
-            VideoStreamerHolder.stop()
+        TakBridgeHolder.onFlightScreenHidden()
+        if (feedsKeptForGuide && !isFinishing) {
+            AppLog.i(TAG, "onStop: Field Guide on top — TAK bridge and live stream kept running")
+        } else {
+            stopFeeds("left flight screen / app backgrounded")
         }
         lastHomeSet = false
         mapView.onStop()
@@ -4793,6 +4865,12 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        // Destroyed behind the Field Guide (the system reclaiming it): nothing is left to
+        // come back to, so the feeds it kept going stop now. See feedsKeptForGuide.
+        if (feedsKeptForGuide) {
+            feedsKeptForGuide = false
+            stopFeeds("flight screen closed behind the Field Guide")
+        }
         com.dji.sdk.sample.tak.RcButtons.onC1 = null
         com.dji.sdk.sample.tak.aircraft.ActiveAircraft.onChanged = null
         com.dji.sdk.sample.tak.RcButtons.onC4Dial = null
@@ -4835,6 +4913,9 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
         com.dji.sdk.sample.tak.TakMapMarkers.onMapDestroyed()
         if (::mapView.isInitialized) mapView.onDestroy()
         super.onDestroy()
+        // Last, after every process-wide slot above is released. See liveInstances.
+        liveInstances--
+        if (liveInstances == 0) onAllClosed?.let { onAllClosed = null; it() }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -4908,14 +4989,14 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
      */
 
     /**
-     * True while a screen-capture consent request was raised BY an Emergency Broadcast rather
+     * True while a screen-capture consent request was raised BY a Broadcast Override rather
      * than by the LIVE pill. A denial on that path has to take the override back down with it —
      * see [onActivityResult].
      */
     private var projectionRequestedForEmergency = false
 
     /**
-     * Makes sure a stream is running, or on its way, before an Emergency Broadcast starts
+     * Makes sure a stream is running, or on its way, before a Broadcast Override starts
      * (design decision).
      *
      * @return true if the broadcast may start. False means it must NOT: the pilot has been told
@@ -4927,11 +5008,11 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
 
         // The same guard the LIVE pill applies, and the same words. A broadcast cannot fix an
         // unconfigured video server, so it must not pretend to.
-        val p = getSharedPreferences("takpilot2_tak", MODE_PRIVATE)
+        val p = getSharedPreferences(com.dji.sdk.sample.tak.TakConnectActivity.PREFS, MODE_PRIVATE)
         if ((p.getString("video_host", "") ?: "").isEmpty() ||
             (p.getString("video_streamid", "") ?: "").isEmpty()
         ) {
-            AppLog.w(TAG, "Emergency Broadcast refused — video server not configured")
+            AppLog.w(TAG, "Broadcast Override refused — video server not configured")
             showNotice("Set up the video server in Pre-Flight Setup first", refused = true)
             return false
         }
@@ -4941,7 +5022,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
         // a socket. videoFor reads the url at every send, so the link starts going out the
         // moment the stream has one — and until then the notice says NO VIDEO STREAM rather
         // than claiming otherwise (see paintEmergencyBroadcast).
-        AppLog.i(TAG, "Emergency Broadcast — starting the screen stream with it")
+        AppLog.i(TAG, "Broadcast Override — starting the screen stream with it")
         projectionRequestedForEmergency = true
         val mpm = getSystemService(android.content.Context.MEDIA_PROJECTION_SERVICE)
             as android.media.projection.MediaProjectionManager
@@ -5091,7 +5172,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
 
         // ⚠ EXPLICIT, NOT INHERITED. These rows are WRITABLE and change the fleet-shared Elevated
         // account's activebits. They were hidden in Basic only because the split happens to be
-        // gone — the same inherited gating the Emergency Broadcast row rejects. A stray split in
+        // gone — the same inherited gating the Broadcast Override row rejects. A stray split in
         // Basic would put live fleet-wide controls in front of a pilot over video.
         if (AppMode.elevatedAccountAllowed(modePrefs()) &&
             TakManager.getInstance().isVideoChannelConfigured
@@ -5116,7 +5197,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
             .setView(view)
             .setNegativeButton("Close", null)
             // Unlock HERE. Going to Pre-Flight for it defeats the point of this dialog. In Basic
-            // there is no password, so no ellipsis: "…" promises a further step that never comes.
+            // there is no confirmation, so no ellipsis: "…" promises a further step that never comes.
             .apply {
                 if (locked) setNeutralButton(
                     if (AppMode.unlockNeedsConfirmation(modePrefs())) "Unlock…" else "Unlock", null)
@@ -5126,7 +5207,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
             }
             .create()
         dialog.show()
-        // Set after show() so the dialog does NOT close when the password prompt opens over it.
+        // Set after show() so the dialog does NOT close when the confirmation opens over it.
         if (locked) {
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener {
                 promptChannelUnlock {
@@ -5137,7 +5218,7 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
                     // ⚠ BOTH LISTS. The Elevated rows are ticks behind the same lock and read
                     // `locked` when painted, so an unlock that repainted only the Standard ones
                     // left half the dialog refusing touches with nothing to say why — after the
-                    // pilot had just given the password.
+                    // pilot had just confirmed the unlock.
                     if (elevated.isNotEmpty()) paintElevated(elevated)
                 }
             }
@@ -5145,6 +5226,50 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
     }
 
     companion object {
+        /**
+         * ⚠ THE FIELD GUIDE IS A PAUSE, NOT AN EXIT (design decision). Opened from the AR options, it covers the flight screen and onStop runs —
+         * which used to stop the aircraft's track to TAK and the team's video and close the
+         * flight record, so the record split in two and the team lost the aircraft while the
+         * pilot read. Set when the flight screen opens the guide; onStop then keeps the feeds,
+         * onStart clears it. Leaving the APPLICATION from the guide still stops them: the
+         * guide's onStop calls [stopFeeds]. Main thread only.
+         */
+        var feedsKeptForGuide = false
+
+        /**
+         * Stops the live stream, and the aircraft's track to TAK when the motors are off.
+         * Leaving the flight screen (back to Home, or the app going to the background) — don't
+         * keep pushing video nobody is watching the pilot fly against; also releases the
+         * screen-capture projection so it doesn't linger as a background foreground service.
+         *
+         * ⚠ WHILE THE MOTORS RUN THE BRIDGE IS KEPT (design decision): the telemetry, the
+         * track to TAK and the flight log go on, so that one flight is one flight log file.
+         * See `TakBridgeHolder.stopUnlessMotorsOn`. The live video stops in both cases.
+         */
+        fun stopFeeds(why: String) {
+            TakBridgeHolder.stopUnlessMotorsOn(why)
+            if (VideoStreamerHolder.isActive) {
+                AppLog.i(TAG, "stopping live stream ($why)")
+                VideoStreamerHolder.stop()
+            }
+        }
+
+        /**
+         * ⚠ ONE FLIGHT SCREEN AT A TIME. Every flight screen
+         * owns process-wide slots: the TAK bridge (onStart/onStop), the RC buttons, the
+         * diagnostics, obstacle and video callbacks, the accessory and speaker state (onDestroy).
+         * Two instances overlapping — a double tap on Enter Flight, or Back and a quick
+         * re-entry before the old one is destroyed — let the hidden one tear down what the
+         * visible one just set: a blank HUD, no aircraft position to TAK, dead C1/C2/C4.
+         * Counted here, from onCreate to the END of onDestroy; Home waits for zero before it
+         * opens a new one. Main thread only.
+         */
+        var liveInstances = 0
+            private set
+
+        /** Run once by the last onDestroy, when [liveInstances] reaches zero. */
+        var onAllClosed: (() -> Unit)? = null
+
         // TELEMETRY SIZE HIERARCHY. The height figure is large, its unit
         // and the position line are small. The values are RATIOS rather than sizes, so they
         // hold at whatever base size the readouts are drawn (12sp here).
@@ -5270,4 +5395,18 @@ class TAKPilot2GoFlightActivity : AppCompatActivity() {
         // facility; the map pans to the aircraft once a fix arrives.
         private val DEFAULT_CENTER = LatLng(45.0000, -100.0000)
     }
+}
+
+/**
+ * Sets the text only when it differs from what the view already shows.
+ *
+ * TextView.setText does NOT skip equal text: every call relayouts and invalidates the view. The
+ * HUD tick re-asserts about ten readouts twice a second, and most of them are the same as last
+ * tick, so without this the screen relayouts its readouts for nothing for the whole flight.
+ * Compares the PLAIN text — use it only on views whose text carries no spans (fpvOverlayText
+ * keeps its own guard for that reason).
+ */
+internal fun TextView.setTextIfChanged(value: CharSequence) {
+    if (text?.toString() == value.toString()) return
+    text = value
 }

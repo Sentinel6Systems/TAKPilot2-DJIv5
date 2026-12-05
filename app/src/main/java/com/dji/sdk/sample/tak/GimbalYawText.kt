@@ -18,7 +18,7 @@ object GimbalYawText {
     fun label(relYawDeg: Double?): String = when {
         relYawDeg == null || !relYawDeg.isFinite() -> "PAN —"
         else -> {
-            val d = ((relYawDeg % 360.0) + 540.0) % 360.0 - 180.0   // -180..180
+            val d = CameraSlantPoint.norm180(relYawDeg)   // -180..<180
             when {
                 d >= AHEAD_DEG -> "PAN %.0f° RIGHT".format(java.util.Locale.US, d)
                 d <= -AHEAD_DEG -> "PAN %.0f° LEFT".format(java.util.Locale.US, -d)

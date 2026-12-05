@@ -85,6 +85,7 @@ class ArOverlayView @JvmOverloads constructor(
 
     // Flight-tuned HUD colours, resolved once per view from the tokens in takpilot_colors.xml.
     private val AIRCRAFT_COLOR = ContextCompat.getColor(context, R.color.tp_ar_aircraft)
+    /** Edge arrows for our own pins use the app's marker-drop accent, not a team colour. */
     private val ARROW_COLOR_PIN = ContextCompat.getColor(context, R.color.tp_accent)
 
     /** Video image bounds within this view, fed from [FpvTextureView.onVideoRectChanged]. */
@@ -200,6 +201,53 @@ class ArOverlayView @JvmOverloads constructor(
     // refresh rate — this runs several times a second.
     private var lastSkipReason: String? = null
 
+    // ---- Per-pass snapshot ----
+    // Read ONCE at the top of each draw pass rather than per target: the field of view is a
+    // chain of lens/crop/zoom lookups and trig, and each category switch and range is a
+    // SharedPreferences read under a lock. At 70 contacts and 10 Hz that was thousands of
+    // reads a second for values that do not change inside one pass — and now every marker in
+    // a pass is projected with the same field of view.
+    private var passHFovDeg = 0.0
+    private var passVFovDeg = 0.0
+    private val passEnabled = BooleanArray(CATEGORIES.size)
+    private val passRangeM = DoubleArray(CATEGORIES.size)
+
+    private fun snapshotPass() {
+        val zoom = TakBridgeHolder.currentZoomFactor
+        passHFovDeg = DroneTakBridge.hFovDeg(zoom)
+        passVFovDeg = DroneTakBridge.vFovDeg(zoom)
+        for (c in CATEGORIES) {
+            passEnabled[c.ordinal] = ArSettings.isEnabled(context, c)
+            passRangeM[c.ordinal] = ArSettings.rangeMeters(context, c)
+        }
+    }
+
+    // ---- The target being aimed, filled by [aim] ----
+    // Fields rather than a returned object so the per-target path allocates nothing new.
+    private var aimBearing = 0.0
+    private var aimDBearing = 0.0
+    private var aimElevDeg = 0.0
+
+    /**
+     * Bearing, bearing difference and elevation of one target from the camera, into the aim
+     * fields, and its pixel from [project] — the one projection block both loops share.
+     */
+    private fun aim(
+        hud: DroneTakBridge.Hud, pose: DroneTakBridge.CameraPose,
+        lat: Double, lon: Double, groundDist: Double, dz: Double,
+    ): Pair<Float, Float>? {
+        aimBearing = CameraSlantPoint.initialBearingDeg(hud.lat, hud.lon, lat, lon)
+        // Wrapped to -180..180 so a target behind the aircraft doesn't project as if it were
+        // far off to one side.
+        aimDBearing = wrap180(aimBearing - pose.bearingDeg)
+        // Depression angle: rise over run against the ground distance, so straight-down
+        // correctly approaches -90 degrees.
+        aimElevDeg = Math.toDegrees(atan2(dz, groundDist))
+        // The projection rotates the world's bearing and elevation differences into the
+        // camera's frame itself — see ArProjection for why they are not the camera's.
+        return project(aimDBearing, aimElevDeg, pose.pitchDeg)
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         if (!running) return
@@ -209,10 +257,11 @@ class ArOverlayView @JvmOverloads constructor(
         val hud = TakBridgeHolder.hud() ?: return skipped("no telemetry")
         if (!hud.hasFix) return skipped("no GPS fix")
         lastSkipReason = null
+        snapshotPass()
 
         // NOTE: no early-return when there are no dropped pins — inbound contacts are drawn
         // below and are entirely independent of whether this pilot has placed anything.
-        val pins = if (ArSettings.isEnabled(context, ArSettings.Category.MY_MARKERS)) {
+        val pins = if (passEnabled[ArSettings.Category.MY_MARKERS.ordinal]) {
             TakDropMarkers.listPins()
         } else {
             emptyList()
@@ -275,12 +324,7 @@ class ArOverlayView @JvmOverloads constructor(
             val groundDist = CameraSlantPoint.distanceMeters(hud.lat, hud.lon, pin.lat, pin.lon)
             // Same ground horizon everything else on the ground gets — one source, so our own
             // pins can't out-range another team member's marker sitting beside them.
-            if (groundDist > ArSettings.rangeMeters(context, ArSettings.Category.MY_MARKERS)) continue
-
-            val bearing = CameraSlantPoint.initialBearingDeg(hud.lat, hud.lon, pin.lat, pin.lon)
-            // Wrapped to -180..180 so a target behind the aircraft doesn't project as if it were
-            // far off to one side.
-            val dBearing = ((bearing - pose.bearingDeg + 540.0) % 360.0) - 180.0
+            if (groundDist > passRangeM[ArSettings.Category.MY_MARKERS.ordinal]) continue
 
             // Height of the pin relative to the aircraft; negative = below, the normal case.
             // A pin with no elevation of its own (NaN: dropped or restored without DTED
@@ -301,15 +345,10 @@ class ArOverlayView @JvmOverloads constructor(
             val slantRange = kotlin.math.hypot(groundDist, dz)
             if (slantRange < MIN_RANGE_M) continue
 
-            // Depression angle: rise over run against the ground distance, so straight-down
-            // correctly approaches -90 degrees.
-            val elevDeg = Math.toDegrees(atan2(dz, groundDist))
-            // The projection rotates the world's bearing and elevation differences into the
-            // camera's frame itself — see ArProjection for why they are not the camera's.
-            val xy = project(dBearing, elevDeg, pose.pitchDeg)
-            if (logThisPass) diag(pin, pose, groundDist, dz, bearing, dBearing, elevDeg, xy)
+            val xy = aim(hud, pose, pin.lat, pin.lon, groundDist, dz)
+            if (logThisPass) diag(pin, pose, groundDist, dz, aimBearing, aimDBearing, aimElevDeg, xy)
             if (xy == null) {
-                drawEdgeArrow(canvas, dBearing, elevDeg, pose.pitchDeg, ARROW_COLOR_PIN)
+                drawEdgeArrow(canvas, aimDBearing, aimElevDeg, pose.pitchDeg, ARROW_COLOR_PIN)
                 continue
             }
             drawPin(canvas, xy.first, xy.second, pin)
@@ -365,12 +404,12 @@ class ArOverlayView @JvmOverloads constructor(
             // Category decides BOTH whether this is drawn and how far out it stays relevant —
             // air traffic is worth seeing well past the range a ground marker is.
             val category = ArSettings.categoryFor(u.uid, u.type, u.isLiveClient)
-            if (!ArSettings.isEnabled(context, category)) { skipped++; continue }
+            if (!passEnabled[category.ordinal]) { skipped++; continue }
             // High-altitude traffic is clutter for a UAS below 400ft — see the ceiling's doc.
             // Shared with the map so both views show the same picture.
             if (ArSettings.isAboveAirTrafficCeiling(u.type, u.alt)) { skipped++; continue }
 
-            if (groundDist > ArSettings.rangeMeters(context, category)) { skipped++; continue }
+            if (groundDist > passRangeM[category.ordinal]) { skipped++; continue }
 
             // Height of the contact relative to the aircraft. Two independent ways to get it,
             // and they disagree — which one is right is an open field question (see below).
@@ -389,15 +428,9 @@ class ArOverlayView @JvmOverloads constructor(
             // in MSL with no datum mixing, and accurate to roughly a person's height for anyone
             // on foot — but simply wrong for anything off the ground. This is also what the
             // reference implementation settled on after finding reported altitude made contacts
-            // "float in the sky and slew as the gimbal tilts".
-            val targetGroundMsl = com.dji.sdk.sample.tak.DtedIndex.elevationAt(context, lat, lon)
-            val dzTerrain = if (targetGroundMsl != null && aircraftMsl != null) {
-                targetGroundMsl - aircraftMsl
-            } else {
-                // No DTED under the target: assume it sits at our takeoff elevation, which is
-                // the reference implementation's flat-plane assumption.
-                -hud.alt
-            }
+            // "float in the sky and slew as the gimbal tilts". (Looked up below, once it is
+            // known whether anything will use it.)
+            //
             // The contact's hae, brought into the DTED frame when the aircraft has given us
             // the separation. Ground contacts still prefer terrain below; this
             // is for everything that is NOT on the ground.
@@ -437,6 +470,21 @@ class ArOverlayView @JvmOverloads constructor(
             // lookPoint()/the SPI, so tuning it until an icon sits under the crosshair would
             // trade a cosmetic overlay error for wrong marker DROPS.
             val preferTerrain = com.dji.sdk.sample.tak.ArSettings.isGroundAffiliation(u.type)
+            val logDetail = logThisPass && detailed < CONTACT_DETAIL_LIMIT
+            // The terrain lookup only where its answer is used: a ground contact, a contact
+            // with neither a reported height nor a ballpark, or the detail trace below. Without
+            // our own MSL there is nothing to difference it against and dzTerrain is the flat
+            // plane either way. The same answers as looking it up for every contact.
+            val needTerrain = aircraftMsl != null &&
+                (preferTerrain || (dzReported == null && dzAirBallpark == null) || logDetail)
+            val targetGroundMsl = if (needTerrain) DtedIndex.elevationAt(context, lat, lon) else null
+            val dzTerrain = if (targetGroundMsl != null && aircraftMsl != null) {
+                targetGroundMsl - aircraftMsl
+            } else {
+                // No DTED under the target: assume it sits at our takeoff elevation, which is
+                // the reference implementation's flat-plane assumption.
+                -hud.alt
+            }
             val dz = if (preferTerrain) dzTerrain else (dzReported ?: dzAirBallpark ?: dzTerrain)
             // Only the fully DTED-backed computation is trustworthy enough to LABEL with a
             // number — see drawAircraft. The ballpark above and the flat-terrain fallback both
@@ -448,11 +496,7 @@ class ArOverlayView @JvmOverloads constructor(
 
             if (kotlin.math.hypot(groundDist, dz) < MIN_RANGE_M) { skipped++; continue }
 
-            val bearing = CameraSlantPoint.initialBearingDeg(hud.lat, hud.lon, lat, lon)
-            val dBearing = ((bearing - pose.bearingDeg + 540.0) % 360.0) - 180.0
-            val elevDeg = Math.toDegrees(atan2(dz, groundDist))
-
-            val xy = project(dBearing, elevDeg, pose.pitchDeg)
+            val xy = aim(hud, pose, lat, lon, groundDist, dz)
 
             // Trace the first few in detail, showing BOTH height methods side by side. The
             // whole point is that "reported" and "terrain" disagree by the geoid offset, and
@@ -460,7 +504,7 @@ class ArOverlayView @JvmOverloads constructor(
             // an observation to make in the field, not a call to settle from a desk. The
             // elevation angle each would produce is spelled out because degrees, not metres,
             // are what moves the icon on screen.
-            if (logThisPass && detailed < CONTACT_DETAIL_LIMIT) {
+            if (logDetail) {
                 detailed++
                 val elevRep = dzReported?.let { Math.toDegrees(atan2(it, groundDist)) }
                 val elevTer = Math.toDegrees(atan2(dzTerrain, groundDist))
@@ -480,7 +524,7 @@ class ArOverlayView @JvmOverloads constructor(
 
             if (xy == null) {
                 offFrame++
-                drawEdgeArrow(canvas, dBearing, elevDeg, pose.pitchDeg, TakMapMarkers.teamColor(u.team))
+                drawEdgeArrow(canvas, aimDBearing, aimElevDeg, pose.pitchDeg, TakMapMarkers.teamColor(u.team))
                 continue
             }
             // Label budget: icons stay (they're the position information), but past this many
@@ -570,7 +614,6 @@ class ArOverlayView @JvmOverloads constructor(
         canvas: Canvas, x: Float, y: Float, u: TakUser, category: ArSettings.Category,
         dzMeters: Double, dzIsTrusted: Boolean, withLabel: Boolean,
     ) {
-        val label = labelSafe(u.callsign ?: u.uid, MAX_CALLSIGN_CHARS)
         if (category == ArSettings.Category.AIRCRAFT) {
             drawAircraft(canvas, x, y, u, dzMeters, dzIsTrusted, withLabel)
             return
@@ -589,15 +632,19 @@ class ArOverlayView @JvmOverloads constructor(
             }
             canvas.drawBitmap(bmp, x - size / 2f, y - size / 2f,
                 if (u.isStale) staleIconPaint else iconPaint)
-            if (withLabel) drawLabel(canvas, x, y + size / 2f, label)
+            if (withLabel) drawLabel(canvas, x, y + size / 2f, contactLabel(u))
         } else {
             val r = 5.25f * d
             dotPaint.color = if (u.isStale) Color.GRAY else TakMapMarkers.teamColor(u.team)
             canvas.drawCircle(x, y, r, dotPaint)
             canvas.drawCircle(x, y, r, dotRing)
-            if (withLabel) drawLabel(canvas, x, y + r, label)
+            if (withLabel) drawLabel(canvas, x, y + r, contactLabel(u))
         }
     }
+
+    /** A contact's plate text. Built only when a plate is drawn: past [MAX_LABELS], and for
+     *  air traffic (which builds its own), it was sanitised every frame for nothing. */
+    private fun contactLabel(u: TakUser): String = labelSafe(u.callsign ?: u.uid, MAX_CALLSIGN_CHARS)
 
     /**
      * The target's pixel in the picture, or null if it is behind the camera or outside the frame.
@@ -611,9 +658,9 @@ class ArOverlayView @JvmOverloads constructor(
      * camera"; ArProjection answers that from the forward component instead.
      */
     private fun project(dBearingDeg: Double, elevDeg: Double, pitchDeg: Double): Pair<Float, Float>? {
-        val zoom = TakBridgeHolder.currentZoomFactor
+        // The pass's field of view, zoom included — see snapshotPass.
         val n = ArProjection.project(
-            dBearingDeg, elevDeg, pitchDeg, DroneTakBridge.hFovDeg(zoom), DroneTakBridge.vFovDeg(zoom),
+            dBearingDeg, elevDeg, pitchDeg, passHFovDeg, passVFovDeg,
         ) ?: return null
         val (nx, ny) = n
         if (abs(nx) > 1.0 || abs(ny) > 1.0) return null   // off-frame; the edge arrow takes it
@@ -653,17 +700,6 @@ class ArOverlayView @JvmOverloads constructor(
     }
 
     /**
-     * Marker for something outside the frame, pinned to the edge in its direction.
-     *
-     * Worth having rather than just dropping off-frame targets: "there is a marker 40° to your
-     * left" is the cue that tells a pilot which way to yaw. Without it the overlay is silent
-     * about everything it can't currently see, which reads as "there is nothing there".
-     *
-     * Clamped into the video rect with a margin so an arrow never lands under the toolbar or
-     * outside the image, and drawn as a triangle pointing outward along the direction to the
-     * target rather than a plain dot, so the direction is readable at a glance.
-     */
-    /**
      * [coerceIn] that cannot throw when the chrome insets leave no room between the bounds.
      *
      * The edge-arrow clamps were plain `coerceIn(lo, hi)`, and `coerceIn` throws
@@ -680,6 +716,17 @@ class ArOverlayView @JvmOverloads constructor(
     private fun clampOrCentre(v: Float, lo: Float, hi: Float): Float =
         if (lo > hi) (lo + hi) / 2f else v.coerceIn(lo, hi)
 
+    /**
+     * Marker for something outside the frame, pinned to the edge in its direction.
+     *
+     * Worth having rather than just dropping off-frame targets: "there is a marker 40° to your
+     * left" is the cue that tells a pilot which way to yaw. Without it the overlay is silent
+     * about everything it can't currently see, which reads as "there is nothing there".
+     *
+     * Clamped into the video rect with a margin so an arrow never lands under the toolbar or
+     * outside the image, and drawn as a triangle pointing outward along the direction to the
+     * target rather than a plain dot, so the direction is readable at a glance.
+     */
     private fun drawEdgeArrow(canvas: Canvas, dBearingDeg: Double, elevDeg: Double, pitchDeg: Double, color: Int) {
         // THE SAME CAMERA-FRAME VECTOR [project] USES, so an arrow sits on the edge where its
         // marker would come in, at any pitch. In front of the camera that is the projected point
@@ -687,9 +734,8 @@ class ArOverlayView @JvmOverloads constructor(
         // still say which way to turn, where a perspective divide would blow up. Clamping the two
         // camera-frame angles separately would put every target behind the camera in a corner
         // and point an off-frame arrow's triangle a little away from its marker.
-        val zoom = TakBridgeHolder.currentZoomFactor
         val dir = ArProjection.edgeDirection(
-            dBearingDeg, elevDeg, pitchDeg, DroneTakBridge.hFovDeg(zoom), DroneTakBridge.vFovDeg(zoom),
+            dBearingDeg, elevDeg, pitchDeg, passHFovDeg, passVFovDeg,
         )
         val nx = dir.first
         var ny = -dir.second   // screen y grows downward
@@ -739,15 +785,6 @@ class ArOverlayView @JvmOverloads constructor(
     }
 
     /**
-     * Name plate, hung just below the symbol. Shared by pins and contacts so the two can't
-     * drift apart visually. [symbolBottom] is the bottom edge of whatever was drawn.
-     *
-     * Name only — range was here initially and removed by design: it roughly
-     * doubles the plate width, and in a crowded picture the plates are the thing that overlaps
-     * and starts hiding the video. Range is still available on the mini-map and, for our own
-     * pins, in the markers list.
-     */
-    /**
      * Trims network-sourced text to something drawable.
      *
      * Two hazards, both from the same untrusted source: length, which makes the label span past
@@ -763,6 +800,15 @@ class ArOverlayView @JvmOverloads constructor(
         return if (cleaned.length <= max) cleaned else cleaned.take(max - 1) + "…"
     }
 
+    /**
+     * Name plate, hung just below the symbol. Shared by pins and contacts so the two can't
+     * drift apart visually. [symbolBottom] is the bottom edge of whatever was drawn.
+     *
+     * Name only — range was here initially and removed by design: it roughly
+     * doubles the plate width, and in a crowded picture the plates are the thing that overlaps
+     * and starts hiding the video. Range is still available on the mini-map and, for our own
+     * pins, in the markers list.
+     */
     private fun drawLabel(canvas: Canvas, x: Float, symbolBottom: Float, name: String) {
         labelPaint.textSize = LABEL_SP * d
         // Backstop: every label path funnels through here, so a future caller cannot reintroduce
@@ -807,9 +853,10 @@ class ArOverlayView @JvmOverloads constructor(
             ) + "camPitch=%.1f pinElev=%.1f | cam az=%.1f el=%.1f | fov=%.0fx%.0f | %s".format(
                 pose.pitchDeg, elevDeg, azCam, elCam,
                 // EFFECTIVE fov, zoom included — printing the 1x base while zoomed is
-                // actively misleading during calibration, which is when this gets read.
-                DroneTakBridge.hFovDeg(TakBridgeHolder.currentZoomFactor),
-                DroneTakBridge.vFovDeg(TakBridgeHolder.currentZoomFactor),
+                // actively misleading during calibration, which is when this gets read. The
+                // pass's own figure, so the trace shows exactly what the pin was projected with.
+                passHFovDeg,
+                passVFovDeg,
                 if (xy == null) "OFF-FRAME (not drawn)"
                 else "drawn at %.0f,%.0f in rect %.0f,%.0f-%.0f,%.0f".format(
                     xy.first, xy.second,
@@ -884,6 +931,12 @@ class ArOverlayView @JvmOverloads constructor(
          *  callers. Wider than [MAX_CALLSIGN_CHARS] so a bounded callsign plus its altitude
          *  suffix still fits without being clipped. */
         private const val MAX_LABEL_CHARS = 40
-        /** Edge arrows for our own pins use the app's marker-drop accent, not a team colour. */
+
+        /** Read once: `values()` copies the array on every call, and the pass snapshot in
+         *  onDraw walks it every frame. */
+        private val CATEGORIES = ArSettings.Category.values()
+
+        /** Bearing difference wrapped to -180..180 — the exact expression both loops used. */
+        private fun wrap180(deg: Double): Double = ((deg + 540.0) % 360.0) - 180.0
     }
 }

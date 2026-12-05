@@ -5,6 +5,8 @@ local.properties
 *.iml
 .kotlin/
 app/dji-key.properties
+# The AirData application key. A secret: never commit it.
+app/airdata.properties
 app/keystore.properties
 app/*.jks
 captures/

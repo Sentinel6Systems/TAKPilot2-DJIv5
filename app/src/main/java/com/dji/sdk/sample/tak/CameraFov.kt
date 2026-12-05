@@ -1,6 +1,7 @@
 package com.dji.sdk.sample.tak
 
 import dji.sdk.keyvalue.key.CameraKey
+import dji.sdk.keyvalue.key.DJIKey
 import dji.sdk.keyvalue.key.KeyTools
 import dji.sdk.keyvalue.value.common.CameraLensType
 import dji.sdk.keyvalue.value.common.ComponentIndexType
@@ -51,6 +52,9 @@ object CameraFov {
     private val wideF35Mm: Double
         get() = com.dji.sdk.sample.tak.aircraft.ActiveAircraft.profile.wideF35Mm
 
+    @Volatile
+    private var lastRatio: Double = 0.0
+
     /**
      * Refreshes [TakBridgeHolder]'s camera-reported FOV for the live source.
      *
@@ -60,9 +64,6 @@ object CameraFov {
      *   the wide camera (M30). Then the wide lens is used whatever the zoom camera holds. Always
      *   false on the Matrice 4.
      */
-    @Volatile
-    private var lastRatio: Double = 0.0
-
     fun refresh(irLive: Boolean, zoomRatio: Double, wideLive: Boolean = false) {
         lastRatio = zoomRatio
         if (wideLive) wideLiveSince++
@@ -72,44 +73,42 @@ object CameraFov {
         // aircraft refuses it. See TakBridgeHolder.activeLens.
         TakBridgeHolder.activeLens = if (irLive) CameraLens.IR else CameraLens.EO
         when {
-            irLive -> {
-                KeyManager.getInstance().getValue(
-                    KeyTools.createCameraKey(
-                        CameraKey.KeyCameraIRFocalLength, MAIN_CAM,
-                        CameraLensType.CAMERA_LENS_THERMAL),
-                    object : CommonCallbacks.CompletionCallbackWithParam<Int> {
-                        override fun onSuccess(value: Int?) {
-                            if (stale(asked, "thermal")) return
-                            adopt(value?.let { it / 10.0 }, "thermal")
-                        }
-
-                        override fun onFailure(error: IDJIError) {
-                            AppLog.w(TAG, "thermal focal read refused: ${error.description()}")
-                        }
-                    })
-            }
+            irLive -> readFocal(
+                KeyTools.createCameraKey(
+                    CameraKey.KeyCameraIRFocalLength, MAIN_CAM,
+                    CameraLensType.CAMERA_LENS_THERMAL),
+                lens = "thermal", keyName = "thermal", asked = asked)
 
             wideLive -> adopt(wideF35Mm, "wide")
 
-            zoomRatio > 1.0 -> {
-                KeyManager.getInstance().getValue(
-                    KeyTools.createCameraKey(
-                        CameraKey.KeyCameraHybridZoomFocalLength, MAIN_CAM,
-                        CameraLensType.CAMERA_LENS_ZOOM),
-                    object : CommonCallbacks.CompletionCallbackWithParam<Int> {
-                        override fun onSuccess(value: Int?) {
-                            if (stale(asked, "zoom")) return
-                            adopt(value?.let { it / 10.0 }, "zoom")
-                        }
-
-                        override fun onFailure(error: IDJIError) {
-                            AppLog.w(TAG, "hybrid focal read refused: ${error.description()}")
-                        }
-                    })
-            }
+            zoomRatio > 1.0 -> readFocal(
+                KeyTools.createCameraKey(
+                    CameraKey.KeyCameraHybridZoomFocalLength, MAIN_CAM,
+                    CameraLensType.CAMERA_LENS_ZOOM),
+                lens = "zoom", keyName = "hybrid", asked = asked)
 
             else -> adopt(wideF35Mm, "wide")
         }
+    }
+
+    /**
+     * One ASYNC focal-length read, in tenths of a millimetre, adopted unless a
+     * newer wide-camera refresh made it stale. [lens] names the lens in the adopt/stale lines,
+     * [keyName] the key in the refusal line — they differ for the zoom lens's hybrid key.
+     */
+    private fun readFocal(key: DJIKey<Int>, lens: String, keyName: String, asked: Int) {
+        KeyManager.getInstance().getValue(
+            key,
+            object : CommonCallbacks.CompletionCallbackWithParam<Int> {
+                override fun onSuccess(value: Int?) {
+                    if (stale(asked, lens)) return
+                    adopt(value?.let { it / 10.0 }, lens)
+                }
+
+                override fun onFailure(error: IDJIError) {
+                    AppLog.w(TAG, "$keyName focal read refused: ${error.description()}")
+                }
+            })
     }
 
     /**

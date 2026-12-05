@@ -41,9 +41,10 @@ object TerrainAgl {
     private const val TAG = "TerrainAgl"
 
     /** Re-sample the terrain under the aircraft only after it's moved this far horizontally.
-     *  Each sample opens a file and does four seeks ([DtedTile.elevationAt] interpolates
-     *  bilinearly), and this runs on the flight screen's main-thread HUD tick — while hovering,
-     *  the answer isn't changing, so neither should the I/O. Comfortably finer than DTED's own
+     *  Each sample used to open a file and do four seeks; it is now an array read from
+     *  the decoded tile ([DtedTile.elevationAt] interpolates bilinearly), but this still runs
+     *  on the flight screen's main-thread HUD tick — while hovering, the answer isn't
+     *  changing, so neither should the lookup. Comfortably finer than DTED's own
      *  post spacing, so it costs no meaningful accuracy. */
     private const val RESAMPLE_DISTANCE_M = 15.0
 

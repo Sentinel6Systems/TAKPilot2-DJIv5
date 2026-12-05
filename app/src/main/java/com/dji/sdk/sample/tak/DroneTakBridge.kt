@@ -21,8 +21,11 @@ import dji.sdk.keyvalue.value.flightcontroller.WindWarning
 import dji.v5.common.callback.CommonCallbacks
 import dji.v5.common.error.IDJIError
 import dji.v5.et.create
+import dji.v5.et.get
 import dji.v5.et.listen
 import dji.v5.manager.KeyManager
+import com.taklite.flightlog.FlightLog
+import com.taklite.flightlog.FlightLogSnapshot
 import kotlin.math.sqrt
 
 /**
@@ -134,6 +137,31 @@ class DroneTakBridge(
      *  flight screen shows the notice the firmware never does. */
     @Volatile var onStillTaken: (() -> Unit)? = null
     @Volatile private var lastRthHeight: Int? = null
+
+    // ---- Values that only the flight log reads ----
+    // Written by the listens in armSessionListens, as the SDK gives them. FlightLogFeed makes
+    // the log values and holds all unit and sign corrections. Null = not answered.
+    @Volatile private var logAttitude: Attitude? = null
+    @Volatile private var logIsFlying: Boolean? = null
+    @Volatile private var logMotorsOn: Boolean? = null
+    @Volatile private var logRecording: Boolean? = null
+    @Volatile private var logPhotoCount = 0L
+    @Volatile private var logUltrasonicDm: Int? = null
+    @Volatile private var logUltrasonicAtAltM: Double? = null
+    @Volatile private var logChannel: Int? = null
+    @Volatile private var logFrequency: Int? = null
+    @Volatile private var logAircraftSerial: String? = null
+    @Volatile private var logB1Pct: Int? = null
+    @Volatile private var logB1Current: Int? = null
+    @Volatile private var logB1TempC: Double? = null
+    @Volatile private var logB1Cells: List<Int>? = null
+    @Volatile private var logB1Discharges: Int? = null
+    @Volatile private var logB1Serial: String? = null
+    @Volatile private var logB2Current: Int? = null
+    @Volatile private var logB2TempC: Double? = null
+    @Volatile private var logB2Cells: List<Int>? = null
+    @Volatile private var logB2Discharges: Int? = null
+    @Volatile private var logB2Serial: String? = null
     @Volatile private var lastRemainingFlightSec: Int? = null
     @Volatile private var lastIsoName: String? = null
     @Volatile private var lastShutterName: String? = null
@@ -176,8 +204,8 @@ class DroneTakBridge(
      * identity change — enroll, logout-then-reconnect) rather than starting a genuinely new
      * flight. [TerrainAgl.reset] used to run unconditionally here, which wiped the latched
      * takeoff-terrain reference on a same-flight restart too — the replacement bridge kept
-     * the GPX session open, but every trackpoint until the reference re-latched got MSL=NaN,
-     * splicing a gap into what was supposed to stay one continuous track.
+     * the flight record open, but the takeoff-terrain reference was gone until it
+     * latched again, in what must stay one continuous flight.
      */
     fun start(sameFlight: Boolean = false) {
         if (running) return
@@ -191,6 +219,10 @@ class DroneTakBridge(
         armSessionListens()
         armSignalListensOnce()
         resolveSerial()
+        // The flight log reads this bridge's values through the holder. It subscribes to nothing.
+        FlightLog.snapshotProvider = TakBridgeHolder::flightLogSnapshot
+        readFlightLogFixedValues()
+        handler.postDelayed({ logFlightLogSources() }, 10_000L)
 
         // The CONTROLLER's own position, for the pilot marker. Idempotent, and it must be a
         // real requestLocationUpdates — see OperatorLocation for why the cache alone is empty.
@@ -237,18 +269,44 @@ class DroneTakBridge(
                 limitsApplied = true
                 FlightLimitsController.applyDefaults(appContext)
             }
+            // The flight log writes a row only when a position, velocity or attitude value
+            // arrived. The call sets a flag; all file work is on the logger's own thread.
+            FlightLog.onMotion()
         }
-        FlightControllerKey.KeyAircraftVelocity.create().listen(h) { lastVelocity = it }
+        FlightControllerKey.KeyAircraftVelocity.create().listen(h) {
+            lastVelocity = it
+            FlightLog.onMotion()
+        }
+        // For the flight log only (pitch and roll; the heading comes from KeyCompassHeading).
+        FlightControllerKey.KeyAircraftAttitude.create().listen(h) {
+            logAttitude = it
+            FlightLog.onMotion()
+        }
+        // For the flight log only: the height above the ground from the downward sensor, in
+        // decimetres. ⚠ A fused height, not a range to what is below (measured): record it,
+        // do not build a landing aid on it.
+        FlightControllerKey.KeyUltrasonicHeight.create().listen(h) {
+            logUltrasonicDm = it
+            // The height above takeoff at this report: FlightLogFeed uses it to find a value
+            // that the sensor did not replace.
+            logUltrasonicAtAltM = lastLocation?.altitude
+        }
         FlightControllerKey.KeyCompassHeading.create().listen(h) { lastHeading = it }
         FlightControllerKey.KeyFlightMode.create().listen(h) { lastFlightMode = it }
         FlightControllerKey.KeyIsFlying.create().listen(h) {
             lastIsFlying = it == true
+            logIsFlying = it
             // Fed onward, NOT subscribed twice (one listener per key). Non-null only: a link that is
             // dropping reports null, and that must not read as "landed" to the refusals that
             // ask whether the aircraft is flying. See AircraftFlightCheck.
             if (it != null) AircraftFlightCheck.noteFlying(it)
         }
-        FlightControllerKey.KeyAreMotorsOn.create().listen(h) { lastMotorsOn = it == true }
+        FlightControllerKey.KeyAreMotorsOn.create().listen(h) {
+            lastMotorsOn = it == true
+            logMotorsOn = it
+            // The motor start and stop decide the flight record: do not wait for motion data.
+            FlightLog.onMotion()
+        }
         FlightControllerKey.KeyGPSSatelliteCount.create().listen(h) { lastSatCount = it ?: 0 }
         FlightControllerKey.KeyGPSSignalLevel.create().listen(h) { lastGpsLevel = it }
         // The absolute altitude of the takeoff point. DJI's own UX SDK builds its "AMSL"
@@ -276,13 +334,22 @@ class DroneTakBridge(
             lastSeriousBattThreshold = it
         }
 
-        BatteryKey.KeyChargeRemainingInPercent.create().listen(h) { lastBatteryPct = it ?: 0 }
+        BatteryKey.KeyChargeRemainingInPercent.create().listen(h) {
+            lastBatteryPct = it ?: 0
+            logB1Pct = it
+        }
         BatteryKey.KeyFullChargeCapacity.create().listen(h) { lastBatteryMaxMah = it ?: 0 }
         BatteryKey.KeyChargeRemaining.create().listen(h) { lastBatteryRemainMah = it ?: 0 }
         BatteryKey.KeyVoltage.create().listen(h) { lastVoltageMv = it ?: 0 }
         val second = dji.sdk.keyvalue.value.common.ComponentIndexType.RIGHT
-        BatteryKey.KeyConnection.create().listen(h) { lastB1Connected = it }
-        BatteryKey.KeyConnection.create(second).listen(h) { lastB2Connected = it }
+        BatteryKey.KeyConnection.create().listen(h) {
+            lastB1Connected = it
+            if (it == true) readFlightLogFixedValues()
+        }
+        BatteryKey.KeyConnection.create(second).listen(h) {
+            lastB2Connected = it
+            if (it == true) readFlightLogFixedValues()
+        }
         BatteryKey.KeyChargeRemainingInPercent.create(second).listen(h) { lastB2Pct = it }
         BatteryKey.KeyFullChargeCapacity.create(second).listen(h) { lastB2MaxMah = it }
         BatteryKey.KeyChargeRemaining.create(second).listen(h) { lastB2RemainMah = it }
@@ -292,6 +359,24 @@ class DroneTakBridge(
         BatteryKey.KeyFullChargeCapacity.create(agg).listen(h) { lastAggMaxMah = it }
         BatteryKey.KeyChargeRemaining.create(agg).listen(h) { lastAggRemainMah = it }
         BatteryKey.KeyVoltage.create(agg).listen(h) { lastAggVoltageMv = it }
+        // For the flight log only: the current, the temperature, the cell voltages, the cycle
+        // count and the serial number of each battery. Reads; nothing is written. The second
+        // battery is never answered on an aircraft with one.
+        BatteryKey.KeyCurrent.create().listen(h) { logB1Current = it }
+        BatteryKey.KeyBatteryTemperature.create().listen(h) { logB1TempC = it }
+        BatteryKey.KeyCellVoltages.create().listen(h) { logB1Cells = it }
+        BatteryKey.KeyNumberOfDischarges.create().listen(h) { logB1Discharges = it }
+        BatteryKey.KeySerialNumber.create().listen(h) { logB1Serial = it }
+        BatteryKey.KeyCurrent.create(second).listen(h) { logB2Current = it }
+        BatteryKey.KeyBatteryTemperature.create(second).listen(h) { logB2TempC = it }
+        BatteryKey.KeyCellVoltages.create(second).listen(h) { logB2Cells = it }
+        BatteryKey.KeyNumberOfDischarges.create(second).listen(h) { logB2Discharges = it }
+        BatteryKey.KeySerialNumber.create(second).listen(h) { logB2Serial = it }
+        // For the flight log only: the radio channel in use.
+        AirLinkKey.KeyChannelNumber.create().listen(h) { logChannel = it }
+        // For the flight log only: the frequency of the link, MHz. It changes in flight when
+        // the link selects its frequency itself.
+        AirLinkKey.KeyFrequencyPoint.create().listen(h) { logFrequency = (it as? Number)?.toInt() }
 
         GimbalKey.KeyGimbalAttitude.create().listen(h) {
             lastGimbalAttitude = it
@@ -316,7 +401,10 @@ class DroneTakBridge(
             }
         }
 
-        CameraKey.KeyIsRecording.create().listen(h) { lastIsRecording = it == true }
+        CameraKey.KeyIsRecording.create().listen(h) {
+            lastIsRecording = it == true
+            logRecording = it
+        }
         // THE CAMERA'S OWN MODE, LISTENED. Setting it on REC and on the shutter without ever
         // reading it back leaves the screen unable to say which mode the camera is in, and REC
         // with no way to wait for the camera to actually be in video before starting (a start
@@ -332,6 +420,8 @@ class DroneTakBridge(
                 // on the screen.
                 AppLog.i(TAG, if (now) "camera: shooting a still" else "camera: still done")
                 lastIsShootingPhoto = now
+                // One completed still: the flight log reports it on one row.
+                if (!now) logPhotoCount++
                 if (!now) onStillTaken?.let { cb -> handler.post { cb() } }
             }
         }
@@ -344,6 +434,71 @@ class DroneTakBridge(
         // Live exposure readout for the HUD. Enum names, translated by ExposureController.
         CameraKey.KeyISO.create().listen(h) { lastIsoName = it?.name }
         CameraKey.KeyShutterSpeed.create().listen(h) { lastShutterName = it?.name }
+    }
+
+    /**
+     * Reads, one time, the flight log values that do not change in a flight: the serial
+     * number, the cycle count and the full capacity of each battery, and the radio channel.
+     * A listen reports CHANGES, thus a value that was there before the listen can stay
+     * unanswered for the whole flight. Called at the bridge start and when a battery connects.
+     *
+     * READS ONLY, with the two-argument form. A refused read is normal on an
+     * aircraft that does not have the part (the second battery): the cell stays empty.
+     */
+    private fun readFlightLogFixedValues() {
+        val second = dji.sdk.keyvalue.value.common.ComponentIndexType.RIGHT
+        val none: (IDJIError) -> Unit = {}
+        runCatching {
+            BatteryKey.KeySerialNumber.create().get({ v -> if (!v.isNullOrBlank()) logB1Serial = v }, none)
+            BatteryKey.KeyNumberOfDischarges.create().get({ v -> if (v != null) logB1Discharges = v }, none)
+            BatteryKey.KeyFullChargeCapacity.create().get({ v -> if (v != null && v > 0) lastBatteryMaxMah = v }, none)
+            BatteryKey.KeyCellVoltages.create().get({ v -> if (v != null && logB1Cells == null) logB1Cells = v }, none)
+            BatteryKey.KeySerialNumber.create(second).get({ v -> if (!v.isNullOrBlank()) logB2Serial = v }, none)
+            BatteryKey.KeyNumberOfDischarges.create(second).get({ v -> if (v != null) logB2Discharges = v }, none)
+            BatteryKey.KeyFullChargeCapacity.create(second).get({ v -> if (v != null && v > 0) lastB2MaxMah = v }, none)
+            BatteryKey.KeyCellVoltages.create(second).get({ v -> if (v != null && logB2Cells == null) logB2Cells = v }, none)
+            // MEASURED on a Matrice 4TD: the channel number is refused. The link
+            // selects its frequency itself (`KeyChannelSelectionMode` AUTO, `KeyFrequencyBand`
+            // BAND_MULTI, `KeyFrequencyPoint` 5808). A frequency is not a channel number, thus
+            // `radioChannel` stays empty on this aircraft and the frequency has its own column.
+            AirLinkKey.KeyFrequencyPoint.create().get(
+                { v -> if (v != null && logFrequency == null) logFrequency = (v as? Number)?.toInt() }, none)
+            AirLinkKey.KeyChannelNumber.create().get({ v -> if (v != null && logChannel == null) logChannel = v }, none)
+        }.onFailure { AppLog.w(TAG, "flight log fixed-value reads failed: ${it.message}") }
+    }
+
+    /**
+     * One line that says which flight log values this aircraft answered. For the first
+     * power-on with a new aircraft type: a name under "no answer" is an empty column in its
+     * record. Names only; no value is in the line.
+     */
+    private fun logFlightLogSources() {
+        if (!running) return
+        val gimbal = lastGimbalAttitude
+        val sources = listOf(
+            "position" to (lastLocation != null), "velocity" to (lastVelocity != null),
+            "attitude" to (logAttitude != null), "heading" to (lastHeading != null),
+            "gimbal" to (gimbal != null), "flightMode" to (lastFlightMode != null),
+            "isFlying" to (logIsFlying != null), "motorsOn" to (logMotorsOn != null),
+            "gpsLevel" to (lastGpsLevel != null), "takeoffAltitude" to (lastTakeoffAltMsl != null),
+            "sonarHeight" to (logUltrasonicDm != null), "radioChannel" to (logChannel != null),
+            "radioFrequency" to (logFrequency != null),
+            "downlink" to (lastDownlinkQuality != null), "uplink" to (lastUplinkQuality != null),
+            "recording" to (logRecording != null), "aircraftSerial" to (logAircraftSerial != null),
+            "b1Percent" to (logB1Pct != null), "b1Current" to (logB1Current != null),
+            "b1Temperature" to (logB1TempC != null), "b1Cells" to (logB1Cells != null),
+            "b1Serial" to (logB1Serial != null), "b1Cycles" to (logB1Discharges != null),
+            "b2Percent" to (lastB2Pct != null), "b2Current" to (logB2Current != null),
+            "b2Temperature" to (logB2TempC != null), "b2Cells" to (logB2Cells != null),
+            "b2Serial" to (logB2Serial != null), "b2Cycles" to (logB2Discharges != null),
+        )
+        val profile = com.dji.sdk.sample.tak.aircraft.ActiveAircraft.profile
+        AppLog.i(TAG, "flight log sources: profile=${profile.id}" +
+            " product=${com.dji.sdk.sample.tak.aircraft.AircraftDetector.currentProductType}" +
+            " batteries=${profile.batteryCount} b1Connected=$lastB1Connected b2Connected=$lastB2Connected" +
+            " cells=${logB1Cells?.size}" +
+            " | answered: ${sources.filter { it.second }.joinToString(",") { it.first }}" +
+            " | no answer: ${sources.filterNot { it.second }.joinToString(",") { it.first }}")
     }
 
     private fun armSignalListensOnce() {
@@ -361,6 +516,7 @@ class DroneTakBridge(
             object : CommonCallbacks.CompletionCallbackWithParam<String> {
                 override fun onSuccess(serial: String?) {
                     if (!serial.isNullOrBlank()) {
+                        logAircraftSerial = serial
                         droneUid = serial
                         AppLog.i(TAG, "drone uid = aircraft serial $serial")
                     }
@@ -402,15 +558,15 @@ class DroneTakBridge(
     /**
      * @param finalizeFlight false when the caller is about to START A REPLACEMENT BRIDGE —
      * an identity change mid-flight (enroll, logout-then-reconnect) is the same physical
-     * flight, and ending the logger session here would split one flight into two GPX files.
+     * flight, and the end of the flight log here would make two files from one flight.
      */
     fun stop(finalizeFlight: Boolean = true) {
         running = false
         handler.removeCallbacks(tick)
         OperatorLocation.stop()
-        // Close the track now rather than leaving it to the orphan sweep. The sweep is the
-        // crash path; a clean stop should produce a complete GPX immediately.
-        if (finalizeFlight) FlightPathLogger.endSession("bridge stopped")
+        // Complete the flight log file now. After this stop no more values arrive, thus the
+        // motor stop would not be seen.
+        if (finalizeFlight) FlightLog.endSession("bridge stopped")
         // The sessionHolder listens go; the AirLink signal listens on signalHolder deliberately stay
         // (see signalHolder's doc).
         runCatching { KeyManager.getInstance().cancelListen(sessionHolder) }
@@ -432,6 +588,12 @@ class DroneTakBridge(
         lastB2Pct = null; lastB2MaxMah = null; lastB2RemainMah = null; lastB2VoltageMv = null
         lastAggPct = null; lastAggMaxMah = null; lastAggRemainMah = null; lastAggVoltageMv = null
         lastB1Connected = null; lastB2Connected = null
+        logAttitude = null; logIsFlying = null; logMotorsOn = null; logRecording = null
+        logUltrasonicDm = null; logUltrasonicAtAltM = null; logChannel = null; logFrequency = null
+        logB1Pct = null; logB1Current = null; logB1TempC = null; logB1Cells = null
+        logB1Discharges = null; logB1Serial = null
+        logB2Current = null; logB2TempC = null; logB2Cells = null
+        logB2Discharges = null; logB2Serial = null
         // The pose filter holds a bearing from the last run; easing into a new one from a
         // stale value would sweep the overlay on the first frames after a reconnect.
         smoothedBearing = null
@@ -465,7 +627,66 @@ class DroneTakBridge(
         }
     }
 
-    private fun isGoingHome(): Boolean = lastFlightMode == FlightMode.GO_HOME
+    fun isGoingHome(): Boolean = lastFlightMode == FlightMode.GO_HOME
+
+    /** True when the aircraft says that its motors run. For the flight screen's stop rule. */
+    fun motorsOn(): Boolean = lastMotorsOn
+
+    /**
+     * The values of this bridge for one flight log row. Called on the flight log's thread:
+     * it reads volatile fields only and makes no SDK call.
+     */
+    fun flightLogSnapshot(): FlightLogSnapshot {
+        val loc = lastLocation
+        val vel = lastVelocity
+        val att = logAttitude
+        val gimbal = lastGimbalAttitude
+        val home = lastHomeLocation
+        val profile = com.dji.sdk.sample.tak.aircraft.ActiveAircraft.profile
+        val b1 = FlightLogFeed.RawBattery(
+            lastB1Connected, logB1Pct, logB1Current,
+            lastBatteryRemainMah.takeIf { logB1Pct != null }, lastVoltageMv.takeIf { logB1Pct != null },
+            logB1TempC, logB1Cells, logB1Serial, lastBatteryMaxMah, logB1Discharges)
+        // The second battery when the profile has two (the M30), or when an aircraft with no
+        // profile says that it has one. The combined DJI view is not in the log.
+        val two = FlightLogFeed.hasSecondBattery(
+            profile.batteryCount,
+            profileKnown = profile !== com.dji.sdk.sample.tak.aircraft.AircraftProfiles.UNKNOWN,
+            secondConnected = lastB2Connected)
+        val b2 = if (!two) null else FlightLogFeed.RawBattery(
+            lastB2Connected, lastB2Pct, logB2Current, lastB2RemainMah, lastB2VoltageMv,
+            logB2TempC, logB2Cells, logB2Serial, lastB2MaxMah, logB2Discharges)
+        return FlightLogFeed.snapshot(
+            FlightLogFeed.Raw(
+                lat = loc?.latitude, lon = loc?.longitude, relAltM = loc?.altitude,
+                takeoffAltMslM = lastTakeoffAltMsl,
+                velX = vel?.x, velY = vel?.y, velZ = vel?.z,
+                headingDeg = lastHeading,
+                pitchDeg = att?.pitch, rollDeg = att?.roll,
+                satellites = if (loc == null) null else lastSatCount,
+                gpsLevel = lastGpsLevel?.name?.removePrefix("LEVEL_")?.toIntOrNull(),
+                homeSet = lastHomeSet, homeLat = home?.latitude, homeLon = home?.longitude,
+                gimbalPitchDeg = gimbal?.pitch, gimbalRollDeg = gimbal?.roll,
+                gimbalYawDeg = gimbal?.yaw,
+                gimbalPitchScale = profile.gimbalPitchScale,
+                isFlying = logIsFlying, motorsOn = logMotorsOn,
+                flightModeName = lastFlightMode?.name, flightModeValue = lastFlightMode?.value(),
+                photoCount = logPhotoCount, recording = logRecording,
+                battery1 = b1, battery2 = b2,
+                downlinkPct = lastDownlinkQuality, uplinkPct = lastUplinkQuality,
+                channelNumber = logChannel,
+                frequencyPoint = logFrequency,
+                ultrasonicDm = logUltrasonicDm,
+                sonarCeilingM = profile.sonarCeilingM,
+                ultrasonicAtRelAltM = logUltrasonicAtAltM,
+                warnings = FlightWarnings.activeLabels(),
+                aircraftSerial = logAircraftSerial,
+                productType = com.dji.sdk.sample.tak.aircraft.AircraftDetector.currentProductType,
+                cameraType = com.dji.sdk.sample.tak.aircraft.AircraftDetector.currentCameraType,
+            ),
+            com.dji.sdk.sample.BuildConfig.VERSION_NAME,
+        )
+    }
 
     private fun batteryCount(): Int =
         com.dji.sdk.sample.tak.aircraft.ActiveAircraft.profile.batteryCount
@@ -479,12 +700,12 @@ class DroneTakBridge(
         lastB1Connected, lastB2Connected,
     )
 
-    private fun warningsFrame() = FlightWarnings.Frame(
+    private fun warningsFrame(pack: BatteryPack) = FlightWarnings.Frame(
         flightMode = lastFlightMode,
         gpsLevel = lastGpsLevel,
         wind = lastWind,
         goingHome = isGoingHome(),
-        batteryPct = batteryForTak().pct,
+        batteryPct = pack.pct,
         lowBatteryThresholdPct = lastLowBattThreshold,
         seriousBatteryThresholdPct = lastSeriousBattThreshold,
         homeSet = lastHomeSet,
@@ -531,31 +752,19 @@ class DroneTakBridge(
         // older, wronger name.
         val relAlt = loc.altitude
 
-        // Horizontal ground speed from NED velocity components, m/s.
-        val vel = lastVelocity
-        val speed = if (vel != null) sqrt(vel.x * vel.x + vel.y * vel.y) else 0.0
+        val speed = groundSpeed()
 
         // True heading (deg). KeyCompassHeading can be -180..180; normalize to 0..360.
-        val heading = (((lastHeading ?: 0.0) % 360.0) + 360.0) % 360.0
+        val heading = CameraSlantPoint.norm360(lastHeading ?: 0.0)
 
         val pack = batteryForTak()
         val battery = pack.pct
         val isFlying = lastIsFlying
         val flightTimeSec = lastFlightTimeSec
 
-        // Flight record. FED from the caches, never its own subscription. Deliberately before
-        // the TAK publish and outside its connected-check: the record must be written with no
-        // server and no network. MSL is passed as NaN until the terrain reference latches so
-        // the GPX falls back rather than inventing a datum.
-        FlightPathLogger.onTelemetry(
-            lat, lon,
-            aircraftMsl(relAlt) ?: Double.NaN, relAlt,
-            speed, heading, battery, lastSatCount,
-        )
-
         // Warning policy, fed from the same caches for the same reason: the banner and the
         // PLI must never disagree about whether the aircraft was flying.
-        FlightWarnings.onState(warningsFrame(), isFlying, relAlt, homeDistanceMeters(lat, lon))
+        FlightWarnings.onState(warningsFrame(pack), isFlying, relAlt, homeDistanceMeters(lat, lon))
 
         val gimbalPitch = lastGimbalAttitude?.pitch ?: 0.0
         val gimbalYaw = lastGimbalAttitude?.yaw ?: 0.0
@@ -725,6 +934,14 @@ class DroneTakBridge(
     private fun pitchOffset(): Double =
         TakBridgeHolder.currentPitchOffset + TakBridgeHolder.lensPitchOffset
 
+    /** The camera pitch for every user of it: the reported pitch, the aircraft's scale (the
+     *  Matrice 4 looks 2.7 % further down than its gimbal figure) and the offsets. One
+     *  function, so the overlay, the look point and the wire cannot disagree. */
+    private fun cameraPitch(reportedDeg: Double): Double = correctedPitch(
+        reportedDeg,
+        com.dji.sdk.sample.tak.aircraft.ActiveAircraft.profile.gimbalPitchScale,
+        pitchOffset())
+
     private fun pushCameraPoint(lat: Double, lon: Double, aglMeters: Double, aircraftHeading: Double) {
         val gimbal = lastGimbalAttitude
         if (gimbal == null) {
@@ -738,7 +955,7 @@ class DroneTakBridge(
         // Slant-range calibration bias — the pilot-adjustable aim offset. Ground error
         // from an aim bias scales as 1/sin²(pitch): at 200ft AGL one degree is ~5ft at 54°
         // down but ~320ft at 6°, so it hides at steep angles and must be measured shallow.
-        val pitchAdj = pitch + pitchOffset()
+        val pitchAdj = cameraPitch(pitch)
 
         // ABOVE THE HORIZON THERE IS NO LOOK-POINT, SO PUBLISH NOTHING. An absent SPI is
         // honest; a fabricated one is worse than none, because the team will act on it.
@@ -757,8 +974,11 @@ class DroneTakBridge(
 
         // FOV cone: ATAK/taklite draw it natively from the drone PLI's <sensor> element.
         // Zoom-corrected, so the cone narrows when the pilot zooms in.
-        sensorFov = hFovDeg(zoomFactor)
-        sensorVfov = vFovDeg(zoomFactor)
+        // ONE horizontal, its vertical derived from it — what vFovDeg() does, without solving
+        // the horizontal a second time.
+        val hFov = hFovDeg(zoomFactor)
+        sensorFov = hFov
+        sensorVfov = TakBridgeHolder.vFovFor(hFov)
         sensorAzimuth = bearing
         // pitchAdj, NOT raw pitch. Publishing the raw value here while the suppressed branch
         // above publishes the adjusted one is harmless while the offset is a 0.0 constant,
@@ -768,6 +988,12 @@ class DroneTakBridge(
         sensorRange = gp.rangeMeters
         AppLog.v(TAG, "SPI: pitch=$pitch yaw=$yaw heading=${"%.0f".format(aircraftHeading)} " +
             "az=${"%.0f".format(bearing)} alt=$aglMeters range=${Math.round(gp.rangeMeters)}m")
+    }
+
+    /** Horizontal ground speed from NED velocity components, m/s; 0 before any velocity. */
+    private fun groundSpeed(): Double {
+        val vel = lastVelocity ?: return 0.0
+        return sqrt(vel.x * vel.x + vel.y * vel.y)
     }
 
     private fun isValidLat(v: Double) = v.isFinite() && v != 0.0 && v >= -90.0 && v <= 90.0
@@ -815,14 +1041,19 @@ class DroneTakBridge(
      */
     fun photoInProgress(): Boolean = lastIsShootingPhoto
 
+    /** One-fact reads for [TakBridgeHolder]'s accessors — the same caches [hud] copies into
+     *  [Hud.isFlying], [Hud.isGoingHome], [Hud.isRecording] and [Hud.cameraMode]. */
+    fun isFlying(): Boolean = lastIsFlying
+    fun isRecording(): Boolean = lastIsRecording
+    fun cameraMode(): dji.sdk.keyvalue.value.camera.CameraMode? = lastCameraMode
+
     fun hud(): Hud {
         val loc = lastLocation
         val lat = loc?.latitude ?: Double.NaN
         val lon = loc?.longitude ?: Double.NaN
         val hasFix = isValidLat(lat) && isValidLon(lon)
-        val vel = lastVelocity
-        val speed = if (vel != null) sqrt(vel.x * vel.x + vel.y * vel.y) else 0.0
-        val heading = (((lastHeading ?: 0.0) % 360.0) + 360.0) % 360.0
+        val speed = groundSpeed()
+        val heading = CameraSlantPoint.norm360(lastHeading ?: 0.0)
         val home = lastHomeLocation
         return Hud(
             lat, lon, loc?.altitude ?: 0.0, speed, heading,
@@ -907,7 +1138,7 @@ class DroneTakBridge(
         if (lastLocation == null) return null
         val heading = CameraSlantPoint.norm360(lastHeading ?: 0.0)
         val rawBearing = cameraBearing(gimbal.yaw, heading)
-        val rawPitch = gimbal.pitch + pitchOffset()
+        val rawPitch = cameraPitch(gimbal.pitch)
 
         val nowNs = System.nanoTime()
         val prevBrg = smoothedBearing
@@ -951,33 +1182,29 @@ class DroneTakBridge(
      * on the HUD tick; the SAME [CameraSlantPoint] solve as [lookPoint], so the number and a
      * dropped marker cannot disagree.
      */
-    fun lookRangeMeters(): Double? {
+    fun lookRangeMeters(): Double? =
+        lookSolve(requireBelowHorizon = true)?.rangeMeters
+
+    fun lookPoint(): Triple<Double, Double, Double>? =
+        lookSolve(requireBelowHorizon = false)?.let { Triple(it.lat, it.lon, it.elevationMeters) }
+
+    /**
+     * The one [CameraSlantPoint] solve behind [lookRangeMeters] and [lookPoint], from the raw
+     * (unsmoothed) caches. Null until GPS and gimbal state have arrived. [requireBelowHorizon]
+     * is the reticle's rule: at or above the horizon there is no range to show.
+     */
+    private fun lookSolve(requireBelowHorizon: Boolean): CameraSlantPoint.GroundPoint? {
         val gimbal = lastGimbalAttitude ?: return null
         val loc = lastLocation ?: return null
         if (!isValidLat(loc.latitude) || !isValidLon(loc.longitude)) return null
-        val pitchAdj = gimbal.pitch + pitchOffset()
-        if (pitchAdj > -1.0) return null
+        val pitchAdj = cameraPitch(gimbal.pitch)
+        if (requireBelowHorizon && pitchAdj > -1.0) return null
         val relAlt = loc.altitude
-        val heading = (((lastHeading ?: 0.0) % 360.0) + 360.0) % 360.0
-        val gp = CameraSlantPoint.compute(
+        val heading = CameraSlantPoint.norm360(lastHeading ?: 0.0)
+        return CameraSlantPoint.compute(
             loc.latitude, loc.longitude, relAlt, cameraBearing(gimbal.yaw, heading), pitchAdj,
             ::elevationLookup, aircraftMsl(relAlt),
         )
-        return gp.rangeMeters
-    }
-
-    fun lookPoint(): Triple<Double, Double, Double>? {
-        val gimbal = lastGimbalAttitude ?: return null
-        val loc = lastLocation ?: return null
-        if (!isValidLat(loc.latitude) || !isValidLon(loc.longitude)) return null
-        val relAlt = loc.altitude
-        val heading = (((lastHeading ?: 0.0) % 360.0) + 360.0) % 360.0
-        val bearing = cameraBearing(gimbal.yaw, heading)
-        val gp = CameraSlantPoint.compute(
-            loc.latitude, loc.longitude, relAlt, bearing, gimbal.pitch + pitchOffset(),
-            ::elevationLookup, aircraftMsl(relAlt),
-        )
-        return Triple(gp.lat, gp.lon, gp.elevationMeters)
     }
 
     /**
@@ -1109,8 +1336,8 @@ class DroneTakBridge(
 
         private fun zoomedFov(baseDeg: Double, zoom: Double): Double {
             if (!zoom.isFinite() || zoom <= 1.0) return baseDeg
-            val halfRad = Math.toRadians(baseDeg / 2.0)
-            return 2.0 * Math.toDegrees(Math.atan(Math.tan(halfRad) / zoom))
+            // The same identity as a real zoom — LensFovPolicy holds the one copy of it.
+            return fovForFocalFactor(baseDeg, zoom)
         }
     }
 }
